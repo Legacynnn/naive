@@ -567,6 +567,20 @@ ui.effect(function()
 		M.worktree:set(key)
 	end
 end)
+ui.effect(function()
+	if route.chat:get().name == "home" then
+		local d = route.draft:get()
+		local want = if d then d.key else nil
+		if M.worktree:peek() ~= want then
+			M.worktree:set(want)
+		end
+		return
+	end
+	local key = M.worktree:get()
+	if key and sessions.now:get().state == "ready" and not worktree.all:get()[key] then
+		M.worktree:set(nil)
+	end
+end)
 
 local function in_worktree(t: Node, key: string): boolean
 	for _, id in leaves(t) do
@@ -600,7 +614,7 @@ local function visible(): { Node }
 	local key = M.worktree:get()
 	local out: { Node } = {}
 	for _, t in list do
-		if not key or in_worktree(t, key) then
+		if key and in_worktree(t, key) then
 			table.insert(out, t)
 		end
 	end
@@ -680,6 +694,22 @@ function M.close_tabs(keys: { string })
 		end
 	end
 	trees:set(list)
+end
+
+function M.close_alone(ids: { string })
+	local list: { Node } = {}
+	local changed = false
+	for _, t in trees:peek() do
+		local panes = leaves(t)
+		if #panes == 1 and table.find(ids, panes[1]) then
+			changed = true
+		else
+			table.insert(list, t)
+		end
+	end
+	if changed then
+		trees:set(list)
+	end
 end
 
 -- A tab moved to where another stands.

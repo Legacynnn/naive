@@ -2616,6 +2616,7 @@
         "unpin": "Unpin",
         "move_to": "Move to",
         "archive_working": "Stop it first: its agent is still working",
+        "couldnt_archive": "Couldn’t archive “{title}”",
         "delete": "Delete…",
         "rename": "Rename…",
         "remove": "Remove…",

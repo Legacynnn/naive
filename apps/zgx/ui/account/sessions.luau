@@ -190,8 +190,8 @@ function M.children(id: string?): { Child }
 	return (M.now:get().children or {})[id] or {}
 end
 
-function M.archive(id: string)
-	ui.call("sessions.archive", id):after(function() end, quietly())
+function M.archive(id: string, failed: ((any) -> ())?)
+	ui.call("sessions.archive", id):after(function() end, failed or quietly())
 end
 
 function M.unarchive(id: string)

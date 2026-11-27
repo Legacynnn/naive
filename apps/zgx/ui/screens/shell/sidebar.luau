@@ -33,6 +33,8 @@ local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
 local worktree = require("@app/screens/shell/worktree")
+local terminal_agents = require("@app/screens/shell/terminal_agents")
+local session_tabs = require("@app/screens/shell/session_tabs")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -924,6 +926,9 @@ local sleep_custom_open = ui.state("shell_sleep_custom_open", false)
 local new_title = ui.state("shell_rename_title", "")
 
 local function chat(id: string): sessions.Chat?
+	if terminal_agents.is(id) then
+		return terminal_agents.chat(id)
+	end
 	local now = sessions.now:peek()
 	for _, c in now.chats do
 		if c.id == id then
@@ -1110,11 +1115,39 @@ fit.sidebar_width(function(): number
 	return shared.width:get()
 end)
 
-function M.archive(id: string)
-	if route.current:peek().session == id then
-		route.new_chat()
+local function archive_failed(title: string): (any) -> ()
+	local told = false
+	return function(err: any)
+		if told then
+			return
+		end
+		told = true
+		ds.toast.show {
+			title = locale.s("shell.sidebar.menu.couldnt_archive", { title = title }),
+			body = if type(err) == "string" and err ~= "" then err else nil,
+			tone = "warning",
+		}
 	end
-	sessions.archive(id)
+end
+
+local function title_of(id: string): string
+	local c = chat(id)
+	return if c and c.title ~= "" then (string.gsub(c.title, "%s+", " ")) else locale.s("shell.sidebar.session.new_session")
+end
+
+-- Terminal agents aren't engine chats: closing one ends it.
+local function put_away(id: string, failed: (any) -> ())
+	if terminal_agents.is(id) then
+		terminal_agents.close(id)
+	else
+		sessions.archive(id, failed)
+	end
+end
+
+function M.archive(id: string)
+	local failed = archive_failed(title_of(id))
+	session_tabs.leave({ id })
+	put_away(id, failed)
 end
 
 local function row_worktree(id: string): worktree.Worktree?
@@ -1142,7 +1175,9 @@ local function members(id: string): { string }
 	end
 	local out: { string } = {}
 	for _, c in w.chats do
-		table.insert(out, c.id)
+		if not terminal_agents.is(c.id) then
+			table.insert(out, c.id)
+		end
 	end
 	return out
 end
@@ -1163,12 +1198,14 @@ function M.archive_row(id: string)
 		ds.toast.show { title = locale.s("shell.sidebar.menu.archive_working"), tone = "warning" }
 		return
 	end
-	local open = route.current:peek().session
-	if open and worktree.of(open) == w.key then
-		route.new_chat()
-	end
+	local ids: { string } = {}
 	for _, c in w.chats do
-		sessions.archive(c.id)
+		table.insert(ids, c.id)
+	end
+	local failed = archive_failed(worktree.title(w))
+	session_tabs.leave(ids)
+	for _, member in ids do
+		put_away(member, failed)
 	end
 end
 
@@ -1252,17 +1289,19 @@ local function menu(id: string): { any }?
 			end,
 		},
 	}
-	table.insert(copies, {
-		label = locale.s("shell.sidebar.menu.naive_link"),
-		icon = "arrow-up-right",
-		on_select = function()
-			sessions.link(id):after(function(link: any)
-				copy(if type(link) == "string" then link else nil, locale.s("shell.sidebar.menu.naive_link"))
-			end, function()
-				ds.toast.show { title = locale.s("shell.sidebar.menu.link_not_ready"), tone = "danger" }
-			end)
-		end,
-	})
+	if not terminal_agents.is(id) then
+		table.insert(copies, {
+			label = locale.s("shell.sidebar.menu.naive_link"),
+			icon = "arrow-up-right",
+			on_select = function()
+				sessions.link(id):after(function(link: any)
+					copy(if type(link) == "string" then link else nil, locale.s("shell.sidebar.menu.naive_link"))
+				end, function()
+					ds.toast.show { title = locale.s("shell.sidebar.menu.link_not_ready"), tone = "danger" }
+				end)
+			end,
+		})
+	end
 	if c.harness == "codex" and c.harness_session then
 		table.insert(copies, {
 			label = locale.s("shell.sidebar.menu.codex_link"),
@@ -1356,12 +1395,14 @@ local function menu(id: string): { any }?
 		end
 	end
 	local tree = row_worktree(id)
+	local agent = terminal_agents.is(id)
+	local here = tree ~= nil and worktree.of(route.current:peek().session, true) == tree.key
 	local entries = {
 		if tree
 			then {
 				label = locale.s("shell.sidebar.worktree.new_chat"),
 				icon = "plus",
-				shortcut = "cmd+n",
+				shortcut = if here then "cmd+t" else nil,
 				on_select = function()
 					M.new_in_worktree(id)
 				end,
@@ -1371,7 +1412,6 @@ local function menu(id: string): { any }?
 			then {
 				label = locale.s("shell.sidebar.worktree.new_worktree"),
 				icon = "worktree",
-				shortcut = "cmd+alt+n",
 				on_select = function()
 					M.new_in_worktree(id, true)
 				end,
@@ -1414,7 +1454,7 @@ local function menu(id: string): { any }?
 				M.archive_row(id)
 			end,
 		},
-		{
+		if agent then false else {
 			label = locale.s("shell.sidebar.menu.delete"),
 			icon = "trash-bin-minimalistic",
 			danger = true,
@@ -1670,9 +1710,7 @@ local function delete_dialog(): Node
 				-- (Its title now: refused, the window has already left it.)
 				local c = chat(id)
 				local title = if c and c.title ~= "" then (string.gsub(c.title, "%s+", " ")) else locale.s("shell.sidebar.session.new_session")
-				if route.current:peek().session == id then
-					route.new_chat()
-				end
+				session_tabs.leave({ id })
 				sessions.delete(id):after(function() end, function(err: any)
 					ds.toast.show {
 						title = locale.s("shell.sidebar.session.couldnt_delete", { title = title }),
@@ -1796,7 +1834,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		card = not props.island,
 		-- (A device's "+", inside a project's group: on that device too.)
 		new_key = function(): string
-			return if worktree.on:get() then "cmd+alt+n" else "cmd+n"
+			return "cmd+n"
 		end,
 		on_new_here = if props.island then nil else function(id: string)
 			M.new_in_worktree(id)

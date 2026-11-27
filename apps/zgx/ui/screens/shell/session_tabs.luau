@@ -184,6 +184,7 @@ local function close(key: string)
 	local alone = #splits.panes(key) == 1
 	local was_showing = splits.current_key() == key
 	local home = if worktree.on:peek() then worktree.of(face(key), true) else nil
+	local w = if home then worktree.all:peek()[home] else nil
 	local ended = end_agents({ key })
 	splits.close_tabs({ key })
 	ended()
@@ -191,7 +192,6 @@ local function close(key: string)
 		-- The one beside it, else a new chat in the same workspace, else a new chat.
 		local after = shown:peek()
 		local next_key = if at and (not alone or worktree.on:peek()) then after[math.min(at, #after)] else nil
-		local w = if home then worktree.all:peek()[home] else nil
 		if next_key then
 			route.open_session(face(next_key))
 		elseif w and w.project then
@@ -199,6 +199,71 @@ local function close(key: string)
 		else
 			route.new_chat()
 		end
+	end
+end
+
+-- Chats about to be archived or deleted: the one showing gives way to a neighbour.
+function M.leave(gone: { string })
+	local open = route.current:peek().session
+	local showing = open ~= nil and table.find(gone, open) ~= nil
+	local function stays(id: string): boolean
+		return chat_of(id) ~= nil and not table.find(gone, id)
+	end
+	local function pick(key: string): string?
+		for _, id in stack_of(key) do
+			if stays(id) then
+				return id
+			end
+		end
+		return nil
+	end
+	local target: string? = nil
+	local w: worktree.Worktree? = nil
+	if showing and worktree.on:peek() then
+		local key = splits.current_key()
+		target = if key then pick(key) else nil
+		local list = shown:peek()
+		local at = if key then table.find(list, key) else nil
+		if not target and at then
+			for i = at + 1, #list do
+				target = pick(list[i])
+				if target then
+					break
+				end
+			end
+		end
+		if not target and at then
+			for i = at - 1, 1, -1 do
+				target = pick(list[i])
+				if target then
+					break
+				end
+			end
+		end
+		w = worktree.all:peek()[worktree.of(open, true) or ""]
+		if w then
+			local kept = false
+			for _, c in w.chats do
+				if not table.find(gone, c.id) then
+					kept = true
+					break
+				end
+			end
+			if not kept then
+				w = nil
+			end
+		end
+	end
+	splits.close_alone(gone)
+	if not showing then
+		return
+	end
+	if target then
+		route.open_session(target)
+	elseif w and w.project then
+		route.new_chat_at({ project = w.project, device = w.device, branch = w.branch, worktree = false, main = w.main, cwd = w.cwd, key = w.key })
+	else
+		route.new_chat()
 	end
 end
 
@@ -612,7 +677,7 @@ local function new_entries(): { any }
 		{
 			label = locale.s("shell.tabs.new_menu_chat"),
 			icon = "pen-new-square",
-			shortcut = "cmd+n",
+			shortcut = "cmd+t",
 			on_select = function()
 				route.new_chat_in()
 			end,
