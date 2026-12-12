@@ -89,7 +89,7 @@ local whole = ui.state("panel_home_whole", {} :: { [string]: boolean })
 -- Each project's actions, by device and project: { state = "loading" |
 -- "ready" | "saving" | "failed" | "unsupported", snapshot?, message? }
 -- (`message` the engine's words; ours are drawn from the state).
-local actions_by = ui.state("panel_home_actions", {} :: { [string]: any })
+local actions_by = api.cache
 
 local ACTION_ICONS = { "play", "test", "lint", "configure", "build", "debug" }
 local function action_icon(icon: string?): Icon.Name

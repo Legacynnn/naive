@@ -500,3 +500,28 @@ test("a new chat sent with a terminal agent picked starts it there, the prompt p
 	expect(app:has(`#terminal-agent-{open_list[1].id}`)).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
+
+test("the run button keeps clear of the history button and the panel's toggle", function()
+	local app = open()
+	app:set_state("panel_home_actions", {
+		["mac|atlas"] = { state = "ready", snapshot = { actions = { { id = "dev", name = "Dev server", command = "npm run dev", icon = "play" } } } },
+	})
+	app:click(`{SIDE} >> role:button "Write the docs"`)
+	app:frames(30)
+	local function box(sel: string): (number, number)
+		local x, w = app:tree(sel):match(" (%-?[%d%.]+),%-?[%d%.]+ ([%d%.]+)x")
+		return tonumber(x) :: number, tonumber(w) :: number
+	end
+	expect(app:wait("#titlebar-run-play", { timeout_ms = 5000 })).to_be(true)
+	app:frames(30)
+	local hx, hw = box("#session-tabs-history")
+	local rx, rw = box("#titlebar-run-play")
+	local px = box('role:button "Panel"')
+	expect(hx + hw <= rx).to_be(true)
+	expect(rx + rw <= px).to_be(true)
+	app:click("#titlebar-run-play")
+	app:frames(20)
+	expect(app:wait('role:menuitem "Dev server"', { timeout_ms = 5000 })).to_be(true)
+	expect(app:has('role:menuitem "New script…"')).to_be(true)
+	expect(app:error()).to_be_nil()
+end)

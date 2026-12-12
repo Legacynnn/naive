@@ -10,8 +10,7 @@ local Previews = require("@app/screens/panel/previews")
 
 local M = {}
 
-local actions_by = ui.state("panel_home_actions", {} :: { [string]: any })
-local chosen = ui.persist("shell_run_choice", {} :: { [string]: string })
+local actions_by = api.cache
 local exited = ui.state("shell_run_exited", {} :: { [string]: boolean })
 
 local function trim(s: string?): string
@@ -63,6 +62,10 @@ local function load(c: Context)
 	end, function(err: any)
 		local m = message(err)
 		local before = actions_by:peek()[c.slot]
+		if before and before.snapshot then
+			actions_by:set_key(c.slot, { state = "ready", snapshot = before.snapshot })
+			return
+		end
 		actions_by:set_key(c.slot, {
 			state = if m == "unsupported" then "unsupported" else "failed",
 			message = m,
@@ -87,20 +90,6 @@ local function scripts(c: Context?): { any }
 	return out
 end
 
-local function current(c: Context?): any?
-	local list = scripts(c)
-	if not c then
-		return nil
-	end
-	local id = chosen:get()[c.slot]
-	for _, a in list do
-		if a.id == id then
-			return a
-		end
-	end
-	return list[1]
-end
-
 local function tab_of(c: Context, action: string?): state.Tab?
 	for _, t in state.of(c.key).tabs do
 		if t.kind == "terminal" and t.run and t.run.space == c.space and (action == nil or t.run.action == action) then
@@ -110,15 +99,26 @@ local function tab_of(c: Context, action: string?): state.Tab?
 	return nil
 end
 
-local function running_tab(c: Context?): state.Tab?
+local function run_tabs(c: Context): { state.Tab }
+	local out = {}
+	for _, t in state.of(c.key).tabs do
+		if t.kind == "terminal" and t.run and t.run.space == c.space then
+			table.insert(out, t)
+		end
+	end
+	return out
+end
+
+local function live(c: Context?, action: string?): state.Tab?
 	if not c then
 		return nil
 	end
-	local t = tab_of(c, nil)
-	if t and exited:get()[`{c.key}\0{t.id}`] then
-		return nil
+	for _, t in run_tabs(c) do
+		if (action == nil or t.run.action == action) and not exited:get()[`{c.key}\0{t.id}`] then
+			return t
+		end
 	end
-	return t
+	return nil
 end
 
 local function open_panel()
@@ -148,7 +148,6 @@ function M.run(c: Context, a: any)
 	if not e or e.state ~= "ready" then
 		return
 	end
-	chosen:set_key(c.slot, a.id)
 	local old = tab_of(c, a.id)
 	if old then
 		stop_tab(c, old)
@@ -157,16 +156,16 @@ function M.run(c: Context, a: any)
 	open_panel()
 end
 
-function M.stop(c: Context)
-	local t = tab_of(c, nil)
+function M.stop(c: Context, action: string?)
+	local t = tab_of(c, action)
 	while t do
 		stop_tab(c, t)
-		t = tab_of(c, nil)
+		t = tab_of(c, action)
 	end
 end
 
-local function show(c: Context)
-	local t = tab_of(c, nil)
+local function show(c: Context, action: string?)
+	local t = tab_of(c, action)
 	if t then
 		state.activate(c.key, t.id)
 		open_panel()
@@ -279,32 +278,43 @@ M.Button = ui.component(function(props: { size: number }): Node
 		return out
 	end
 
-	local watched = ui.computed(function(): string?
+	local watched = ui.computed(function(): string
 		local c = ctx:get()
-		local t = if c then tab_of(c, nil) else nil
-		return if c and t and t.terminal then `{c.key}\0{t.id}\0{t.terminal}\0{t.device or ""}` else nil
+		if not c then
+			return ""
+		end
+		local parts = {}
+		for _, t in run_tabs(c) do
+			if t.terminal then
+				table.insert(parts, `{c.key}\0{t.id}\0{t.terminal}\0{t.device or ""}`)
+			end
+		end
+		return table.concat(parts, "\n")
 	end)
 	ui.effect(function()
 		local w = watched:get()
-		if not w then
+		if w == "" then
 			return
 		end
-		local parts = string.split(w, "\0")
-		local k, terminal, device = `{parts[1]}\0{parts[2]}`, parts[3], parts[4]
+		local list = string.split(w, "\n")
 		local function poll()
-			terminal_api.status(terminal, if device ~= "" then device else nil):after(function(s: any)
-				local gone = s ~= nil and s.exited == true
-				if (exited:peek()[k] == true) ~= gone then
-					exited:set_key(k, if gone then true else nil :: any)
-				end
-			end, function() end)
+			for _, line in list do
+				local parts = string.split(line, "\0")
+				local k, terminal, device = `{parts[1]}\0{parts[2]}`, parts[3], parts[4]
+				terminal_api.status(terminal, if device ~= "" then device else nil):after(function(s: any)
+					local gone = s ~= nil and s.exited == true
+					if (exited:peek()[k] == true) ~= gone then
+						exited:set_key(k, if gone then true else nil :: any)
+					end
+				end, function() end)
+			end
 		end
 		poll()
 		ui.every(2000, poll)
 	end)
 
 	local function running(): boolean
-		return running_tab(ctx:get()) ~= nil
+		return live(ctx:get(), nil) ~= nil
 	end
 
 	local editing = ui.use_state(false)
@@ -349,13 +359,6 @@ M.Button = ui.component(function(props: { size: number }): Node
 		local was = edit_id:peek()
 		api.save_action(c.space, c.device, { id = was, name = n, command = cmd, icon = edit_icon:peek(), setup = false }):after(function(snapshot: any)
 			actions_by:set_key(c.slot, { state = "ready", snapshot = snapshot })
-			if not was then
-				for _, a in (snapshot.actions or {}) :: { any } do
-					if a.name == n and a.command == cmd then
-						chosen:set_key(c.slot, a.id)
-					end
-				end
-			end
 			saving:set(false)
 			editing:set(false)
 		end, function(err: any)
@@ -380,31 +383,6 @@ M.Button = ui.component(function(props: { size: number }): Node
 		end)
 	end
 
-	local function primary()
-		local c = ctx:peek()
-		if not c then
-			return
-		end
-		local e = actions_by:peek()[c.slot]
-		if e and e.state == "failed" then
-			load(c)
-			return
-		end
-		if not e or e.state ~= "ready" then
-			return
-		end
-		if running_tab(c) then
-			M.stop(c)
-			return
-		end
-		local a = current(c)
-		if a then
-			M.run(c, a)
-		else
-			edit(nil)
-		end
-	end
-
 	local function menu_entries(): { any }
 		local c = ctx:peek()
 		if not c then
@@ -412,60 +390,94 @@ M.Button = ui.component(function(props: { size: number }): Node
 		end
 		local out: { any } = {}
 		local list = scripts(c)
-		local pick = current(c)
-		local on = running_tab(c)
-		if #list > 0 then
-			table.insert(out, { heading = locale.s("shell.title_bar.run_scripts") })
-			for _, a in list do
+		local busy = 0
+		table.insert(out, { heading = locale.s("shell.title_bar.run_scripts") })
+		for _, a in list do
+			if live(c, a.id) then
+				busy += 1
+				table.insert(out, {
+					label = a.name,
+					mark = function(): Node
+						return ui.div { w = 16, h = 16, items = "center", justify = "center", ui.div { w = 7, h = 7, rounded = "$radius.full", bg = "$naive.status.working" } }
+					end,
+					submenu = {
+						{ label = locale.s("shell.title_bar.run_show"), icon = "terminal", on_select = function()
+							show(c, a.id)
+						end },
+						{ label = locale.s("shell.title_bar.run_restart"), icon = "refresh", on_select = function()
+							M.run(c, a)
+						end },
+						{ label = locale.s("shell.title_bar.run_stop_plain"), icon = "stop", on_select = function()
+							M.stop(c, a.id)
+						end },
+						{ separator = true },
+						{ label = locale.s("shell.title_bar.run_edit_plain"), icon = "settings-minimalistic", on_select = function()
+							edit(a)
+						end },
+					},
+				})
+			else
 				table.insert(out, {
 					label = a.name,
 					icon = "action-play",
-					checked = function(): boolean
-						return pick ~= nil and pick.id == a.id
-					end,
 					on_select = function()
 						M.run(c, a)
 					end,
 				})
 			end
-			table.insert(out, { separator = true })
 		end
-		if on then
-			local live = live_ports()
+		if busy > 0 then
+			local open = live_ports()
+			table.insert(out, { separator = true })
 			table.insert(out, { heading = locale.s("shell.title_bar.run_ports") })
-			if #live == 0 then
+			if #open == 0 then
 				table.insert(out, { label = locale.s("shell.title_bar.run_no_ports"), disabled = true })
 			end
-			for _, p in port_entries(c, live) do
+			for _, p in port_entries(c, open) do
 				table.insert(out, p)
 			end
-			table.insert(out, { separator = true })
-			table.insert(out, { label = locale.s("shell.title_bar.run_show"), icon = "terminal", on_select = function()
-				show(c)
-			end })
-			if pick then
-				table.insert(out, { label = locale.s("shell.title_bar.run_restart"), icon = "refresh", on_select = function()
-					M.run(c, pick)
-				end })
-			end
-			table.insert(out, { label = locale.s("shell.title_bar.run_stop_plain"), icon = "stop", on_select = function()
+		end
+		table.insert(out, { separator = true })
+		if busy > 1 then
+			table.insert(out, { label = locale.s("shell.title_bar.run_stop_all"), icon = "stop", on_select = function()
 				M.stop(c)
 			end })
-			table.insert(out, { separator = true })
 		end
-		if pick then
-			table.insert(out, {
-				label = locale.s("shell.title_bar.run_edit", { name = pick.name }),
-				icon = "settings-minimalistic",
-				on_select = function()
-					edit(pick)
-				end,
-			})
+		if #list == 1 then
+			table.insert(out, { label = locale.s("shell.title_bar.run_edit", { name = list[1].name }), icon = "settings-minimalistic", on_select = function()
+				edit(list[1])
+			end })
+		elseif #list > 1 then
+			local each: { any } = {}
+			for _, a in list do
+				table.insert(each, { label = a.name, on_select = function()
+					edit(a)
+				end })
+			end
+			table.insert(out, { label = locale.s("shell.title_bar.run_edit_plain"), icon = "settings-minimalistic", submenu = each })
 		end
 		table.insert(out, { label = locale.s("shell.title_bar.run_new"), icon = "plus", on_select = function()
 			edit(nil)
 		end })
 		return out
+	end
+
+	local function pressed(e: any): any
+		local c = ctx:peek()
+		if not c then
+			return nil
+		end
+		local en = actions_by:peek()[c.slot]
+		if not en or en.state ~= "ready" then
+			load(c)
+			return nil
+		end
+		load(c)
+		if #scripts(c) == 0 then
+			edit(nil)
+			return nil
+		end
+		return MenuAt.show(e, menu_entries())
 	end
 
 	local editor = ds.Dialog {
@@ -596,40 +608,38 @@ M.Button = ui.component(function(props: { size: number }): Node
 			id = "titlebar-run-play",
 			label = function(): string
 				local c = ctx:get()
-				local a = current(c)
-				if running() then
-					return locale.s("shell.title_bar.run_stop", { name = if a then a.name else "" })
-				elseif a then
-					return locale.s("shell.title_bar.run", { name = a.name })
+				local e = entry(c)
+				if e and e.state == "ready" and #scripts(c) == 0 then
+					return locale.s("shell.title_bar.run_add")
 				end
-				return locale.s("shell.title_bar.run_add")
+				return locale.s("shell.title_bar.run_menu")
 			end,
 			tooltip_side = "bottom",
-			w = size,
+			w = size + 12,
 			h = size,
 			tone = "bar",
 			lit = running,
-			on_click = primary,
-			icon = function(): any
-				return if running() then "stop" else "action-play"
-			end,
-		},
-		ds.IconButton {
-			id = "titlebar-run-menu",
-			label = locale.s("shell.title_bar.run_menu"),
-			tooltip_side = "bottom",
-			w = 14,
-			h = size,
-			tone = "bar",
-			on_press = function(e: any)
-				local shown = MenuAt.show(e, menu_entries())
-				local c = ctx:peek()
-				if c then
-					load(c)
-				end
-				return shown
-			end,
-			ds.Icon { name = "alt-arrow-down", size = 12 },
+			on_press = pressed,
+			ui.row {
+				items = "center",
+				gap = "$naive.space.hair",
+				ui.div {
+					relative = true,
+					ds.Icon { name = "action-play", size = 16 },
+					ui.show(running, ui.div {
+						absolute = true,
+						right = -2,
+						top = -2,
+						w = 7,
+						h = 7,
+						rounded = "$radius.full",
+						bg = "$naive.status.working",
+						border = 1,
+						border_color = "$naive.bar.bg",
+					}),
+				},
+				ds.Icon { name = "alt-arrow-down", size = 10 },
+			},
 		},
 		editor,
 		confirm_delete,

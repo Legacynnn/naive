@@ -14,7 +14,7 @@ local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
 
 -- The actions' last width, kept across a reload of the scripts.
-local actions_width = ui.state("shell_titlebar_actions_w", 0)
+local actions_width = require("@app/screens/shell/titlebar_width")
 
 export type Props = {
 	collapsed: State<boolean>,

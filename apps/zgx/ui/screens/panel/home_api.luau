@@ -10,6 +10,8 @@
 
 local M = {}
 
+M.cache = ui.state("panel_home_actions", {} :: { [string]: any })
+
 -- A host without the call (one from before them, a fixture's) refuses it
 -- as an engine from before run actions does: "unsupported".
 local function call(name: string, arg: any): any

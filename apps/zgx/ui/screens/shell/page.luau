@@ -55,7 +55,7 @@ local WINDOW_EDGE = 5
 local SIDEBAR_GAP = 5
 -- The panel's Expand on the top bar (the bar's controls' size).
 local EXPAND = 24
-local titlebar_actions_w = ui.state("shell_titlebar_actions_w", 0)
+local titlebar_actions_w = require("@app/screens/shell/titlebar_width")
 local function actions_w(): number
 	return math.max(titlebar_actions_w:get(), 24)
 end

@@ -2749,6 +2749,8 @@
       "run_edit": "Edit {name}…",
       "run_new": "New script…",
       "run_default_name": "Dev server",
+      "run_edit_plain": "Edit…",
+      "run_stop_all": "Stop all",
       "run_editor_add": "Add run script",
       "run_editor_edit": "Edit run script",
       "run_editor_hint": "Runs in the chat's folder, in a terminal tab of the panel. The localhost ports it opens show beside ▶."
