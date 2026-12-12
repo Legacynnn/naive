@@ -54,7 +54,7 @@ a script, anything interactive), run it in a Naive terminal with `terminal_open`
 your own shell, then follow it with `terminal_read` and `terminal_write`. Keep your own shell \
 for quick checks only you read. To use a web page, drive the panel's browser with the \
 `browser_*` tools. To set up how the project runs for the person (the ▶ in \
-Naive's title bar), save its command with `save_run_script`. To hand work to a fresh agent, brief it through `create_chat`'s `prompt`.";
+Naive's title bar), save its command with `save_run_script`, and start one with `run_run_script`. To hand work to a fresh agent, brief it through `create_chat`'s `prompt`.";
 
 /// Appended to [`INSTRUCTIONS`] where the agent is offered
 /// `wait_on_background` ([`naive_proto::McpServer::WAITS_ON_BACKGROUND_ENV`]).

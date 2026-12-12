@@ -471,7 +471,10 @@ tools.terminal_show = function(ctx, args, done)
 		error("No terminal to show")
 	end
 	local title = if type(args.title) == "string" and args.title ~= "" then args.title else nil
-	local id = state.open(ctx.key, "terminal", { title = title })
+	local run = if type(args.space) == "string" and type(args.action) == "string"
+		then { space = args.space, chat = ctx.chat, action = args.action }
+		else nil
+	local id = state.open(ctx.key, "terminal", { title = title, run = run })
 	state.set_terminal(ctx.key, id, args.terminal, nil, nil)
 	local tab = state.find(ctx.key, id)
 	if tab then

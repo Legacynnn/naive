@@ -150,14 +150,14 @@ fn wait_secs(args: &Value) -> u64 {
 }
 
 impl Tools {
-    async fn terminal_rpc(&self, method: &str, mut params: Value) -> Result<Value, String> {
+    pub(super) async fn terminal_rpc(&self, method: &str, mut params: Value) -> Result<Value, String> {
         if let Some(chat) = &self.naive.origin().chat_id {
             params["chatId"] = json!(chat);
         }
         self.naive.call_rpc(method, params).await.map_err(plain)
     }
 
-    async fn read_after_wait(
+    pub(super) async fn read_after_wait(
         &self,
         terminal: &str,
         since: Option<u64>,

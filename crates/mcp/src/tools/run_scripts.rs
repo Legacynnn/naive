@@ -6,8 +6,9 @@ use super::{ToolDef, Tools};
 pub(super) const LIST: &str = "list_run_scripts";
 pub(super) const SAVE: &str = "save_run_script";
 pub(super) const DELETE: &str = "delete_run_script";
+pub(super) const RUN: &str = "run_run_script";
 
-pub(super) const NAMES: [&str; 3] = [LIST, SAVE, DELETE];
+pub(super) const NAMES: [&str; 4] = [LIST, SAVE, DELETE, RUN];
 
 const ICONS: [&str; 6] = ["play", "test", "lint", "configure", "build", "debug"];
 
@@ -36,6 +37,18 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                     "setup": { "type": "boolean", "default": false }
                 },
                 "required": ["name", "command"]
+            }),
+        },
+        ToolDef {
+            name: RUN,
+            description: "Start one of your chat's project's run scripts, as the person's ▶ does: in a terminal tab of this chat's panel, in your chat's folder, where they see it and the ports it opens show beside ▶. Give its `id` or `name` (list_run_scripts). Read what it prints with terminal_read on the `terminal` it gives back; stop it with terminal_close. Only a chat with full access may.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The script's id (list_run_scripts)." },
+                    "name": { "type": "string", "description": "Or its name." },
+                    "wait_secs": { "type": "integer", "minimum": 0, "maximum": 120, "description": "Seconds to wait for its output to go quiet (a dev server up) before answering with what it printed. Default 0." }
+                }
             }),
         },
         ToolDef {
@@ -109,7 +122,67 @@ impl Tools {
             .ok_or_else(|| "Your chat has no project: say which `project` (list_projects).".into())
     }
 
+    async fn run_run_script(&self, args: Value) -> Result<Value, String> {
+        if self.naive.origin().chat_id.is_none() {
+            return Err("Run scripts start from a Naive chat: this agent has no chat.".into());
+        }
+        let mut own = args.clone();
+        if let Some(map) = own.as_object_mut() {
+            map.remove("project");
+        }
+        let space = self.run_script_space(&own).await?;
+        let snapshot = self
+            .naive
+            .call_rpc(methods::LIST_PROJECT_ACTIONS, json!({ "spaceId": space }))
+            .await
+            .map_err(plain)?;
+        let want_id = args.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let want_name = args.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        if want_id.is_none() && want_name.is_none() {
+            return Err("Which script: its `id` or `name` (list_run_scripts).".into());
+        }
+        let script = snapshot["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|a| {
+                want_id.is_some_and(|id| a["id"].as_str() == Some(id))
+                    || want_name.is_some_and(|n| a["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(n)))
+            })
+            .cloned()
+            .ok_or_else(|| "No such run script: see list_run_scripts.".to_owned())?;
+        let action = script["id"].as_str().unwrap_or_default().to_owned();
+        let title = script["name"].as_str().unwrap_or_default().to_owned();
+        let opened = self
+            .terminal_rpc(
+                methods::AGENT_OPEN_TERMINAL,
+                json!({ "command": script["command"], "cwd": Value::Null }),
+            )
+            .await?;
+        let terminal = opened["terminalId"].as_str().unwrap_or_default().to_owned();
+        let shown = self
+            .browser(
+                "terminal_show",
+                json!({ "terminal": terminal, "title": title, "space": space, "action": action }),
+            )
+            .await;
+        let mut reply = json!({ "terminal": terminal, "script": title, "cwd": opened["cwd"] });
+        if let Err(why) = shown {
+            reply["shown"] = json!(false);
+            reply["note"] = json!(format!("It runs, but isn't showing in Naive: {why}"));
+        }
+        let wait = args.get("wait_secs").and_then(Value::as_u64).unwrap_or(0).min(120);
+        if wait > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            reply["read"] = self.read_after_wait(&terminal, None, None, wait, true).await?;
+        }
+        Ok(reply)
+    }
+
     pub(super) async fn run_scripts(&self, name: &str, args: Value) -> Result<Value, String> {
+        if name == RUN {
+            return self.run_run_script(args).await;
+        }
         let space = self.run_script_space(&args).await?;
         let snapshot = match name {
             LIST => {

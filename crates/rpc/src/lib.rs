@@ -928,6 +928,11 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_THEME
             | methods::DELETE_THEME
             | methods::USE_THEME
+            // Run scripts (the title bar's ▶): read by any agent; saved or
+            // removed only by one with full access (the engine's agent gate).
+            | methods::LIST_PROJECT_ACTIONS
+            | methods::UPSERT_PROJECT_ACTION
+            | methods::DELETE_PROJECT_ACTION
     )
 }
 

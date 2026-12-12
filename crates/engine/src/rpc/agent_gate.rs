@@ -121,7 +121,8 @@ impl EngineRpc {
             method,
             methods::RUN_COMMAND | methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND | methods::LIST_BACKGROUND_COMMANDS
         );
-        if !command && !matches!(method, methods::MUTATE | methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND) {
+        let script = matches!(method, methods::UPSERT_PROJECT_ACTION | methods::DELETE_PROJECT_ACTION);
+        if !command && !script && !matches!(method, methods::MUTATE | methods::QUEUE_MESSAGE | methods::QUEUE_COMMAND) {
             return Ok(params);
         }
         let chats = self.workspace.read_chats().unwrap_or_default();
@@ -133,6 +134,17 @@ impl EngineRpc {
                 text,
             )
         };
+        if script {
+            let full = calling.as_ref().is_none_or(|c| {
+                c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
+            });
+            if !full {
+                return Err(refused(
+                    "A run script runs as the person when they start it: only a chat with full access saves or removes one. Ask the person to give this chat full access, or to add it themselves from ▶ in Naive's title bar",
+                ));
+            }
+            return Ok(params);
+        }
         if command {
             let full = calling.as_ref().is_none_or(|c| {
                 c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
@@ -429,6 +441,34 @@ mod tests {
         )
         .await;
         assert!(refused.is_err());
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn only_a_full_access_agent_saves_or_removes_a_run_script() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "app", "App", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        let save = json!({"spaceId":"s", "action":{"name":"Dev","command":"npm run dev","icon":"play"}});
+        for method in [methods::UPSERT_PROJECT_ACTION, methods::DELETE_PROJECT_ACTION] {
+            for who in ["careful", "nowhere"] {
+                let refused = with_caller(agent(who), async { rpc.agent_gate(method, save.clone()) }).await;
+                assert!(
+                    matches!(&refused, Err(naive_rpc::RpcError::Failed(m)) if m.contains("only a chat with full access")),
+                    "{who} {method}: {refused:?}"
+                );
+            }
+            let allowed = with_caller(agent("app"), async { rpc.agent_gate(method, save.clone()) }).await.unwrap();
+            assert_eq!(allowed, save, "{method}");
+        }
+        let listed = with_caller(agent("careful"), async {
+            rpc.agent_gate(methods::LIST_PROJECT_ACTIONS, json!({"spaceId":"s"}))
+        })
+        .await
+        .unwrap();
+        assert_eq!(listed, json!({"spaceId":"s"}));
+        assert!(naive_rpc::agent_allowed(methods::UPSERT_PROJECT_ACTION));
         core.sessions.shutdown().await;
     }
 
