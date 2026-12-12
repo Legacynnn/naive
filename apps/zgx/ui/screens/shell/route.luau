@@ -419,6 +419,7 @@ end)
 M.opening = nil :: ((id: string) -> ())?
 
 function M.open_session(id: string)
+	id = worktree.chat_for(id)
 	local r = at()
 	if r.name == "session" and r.params.id == id then
 		return

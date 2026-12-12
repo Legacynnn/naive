@@ -1434,6 +1434,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     // `ensure_refs`): `{ path, device? }`, the device only when it isn't this
     // one (the engine forwards it there).
     host.async_action("chat.refs", move |args| async move { refs(args).await.map_err(String::from) });
+    host.async_action("chat.switch_ref", move |args| async move { switch_ref(args).await });
 }
 
 /// Where a subagent's uploaded transcript is: `{chat}/{doc}`, the chat it
@@ -1490,6 +1491,20 @@ async fn refs(args: Value) -> Result<Value, Outcome> {
     }
     let found = engine::get().call("ListRefs", params).await.map_err(|e| engine::outcome(&e))?;
     Ok(refs_value(&found))
+}
+
+/// A local new chat's folder put on the branch picked for it. Refused (a dirty
+/// tree, a branch checked out elsewhere), git's own words.
+async fn switch_ref(args: Value) -> Result<Value, String> {
+    let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
+    let path = field("path").ok_or("missing")?;
+    let name = field("ref").ok_or("missing")?;
+    let mut params = json!({ "repoPath": path, "refName": name });
+    if let Some(device) = field("device") {
+        params["targetDeviceId"] = Json::from(device);
+    }
+    let done = engine::get().call("SwitchRef", params).await?;
+    Ok(done["branch"].as_str().map_or(Value::Nil, Value::from))
 }
 
 fn refs_value(found: &Json) -> Value {

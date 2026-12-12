@@ -39,6 +39,9 @@ impl RegistryDoc {
         if let SidebarPinChange::Section { change } = change {
             return self.change_sidebar_section(change);
         }
+        if let SidebarPinChange::Desk { change } = change {
+            return self.change_sidebar_desk(change);
+        }
         let id = change.session_id();
         if id.is_empty()
             || id.len() > 256
@@ -60,6 +63,7 @@ impl RegistryDoc {
         }
         if matches!(change, SidebarPinChange::Pin { .. })
             && self.overlay_row(KIND_CHATS, id).is_none()
+            && !self.live_sidebar_desk(id)
         {
             return Err(DocError::Schema("Session no longer exists".into()));
         }

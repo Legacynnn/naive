@@ -86,6 +86,8 @@ export type Plan = {
 	worktree: boolean,
 	-- On a Cloud machine of its own, cloning the project's repository.
 	cloud: boolean?,
+	-- A local checkout put on this branch before the chat starts.
+	switch: string?,
 }
 
 -- How long ago, in words ("2 min ago").
@@ -429,11 +431,16 @@ function M.bind(c: Choices)
 	-- The refs this build asked for (a load's answer comes to the build
 	-- that asked).
 	local asked: string? = nil
+	-- A new chat's page opened again: git asked afresh, so "Current" is the folder's now.
+	local was_active = false
 	ui.effect(function()
 		local id = c.project:get()
 		if not c.active() then
+			was_active = false
 			return
 		end
+		local fresh = not was_active
+		was_active = true
 		-- Another project: its own ref, chosen afresh. The first project can
 		-- arrive with an inherited branch (a side chat's seed effect runs
 		-- after bind during mounting); that is initialization, not a move.
@@ -484,7 +491,7 @@ function M.bind(c: Choices)
 		-- Loaded, or being loaded by this composer: as it is. (A load another
 		-- build of it began, before a reload, may never answer it: asked
 		-- again.)
-		if was.key == key and (was.state == "ready" or was.state == "error" or (was.state == "loading" and asked == key)) then
+		if not fresh and was.key == key and (was.state == "ready" or was.state == "error" or (was.state == "loading" and asked == key)) then
 			return
 		end
 		asked = key
@@ -527,6 +534,27 @@ function M.bind(c: Choices)
 		end
 		c.branch:set(pick.name)
 	end)
+	-- A local checkout starts on the folder's own branch, so only a branch you pick switches it.
+	ui.effect(function()
+		local r = refs:get()
+		local checkout = c.checkout:get()
+		if not c.active() or on_cloud() or checkout == "worktree" or r.state ~= "ready" then
+			return
+		end
+		local chosen = c.branch:peek()
+		local current: string? = nil
+		for _, ref in r.list do
+			if ref.name == chosen and ref.worktree then
+				return
+			end
+			if ref.current then
+				current = ref.name
+			end
+		end
+		if current and chosen ~= current then
+			c.branch:set(current)
+		end
+	end)
 
 	-- The branches as the ref list shows them: each its name, tagged
 	-- current, or checked out in a worktree of its own.
@@ -540,6 +568,7 @@ function M.bind(c: Choices)
 				tag = if ref.current
 					then ui.t(if on_cloud() then "chat.where.branch.default" else "chat.where.branch.current"):get()
 					elseif ref.worktree then ui.t("chat.where.branch.worktree"):get()
+					elseif not on_cloud() and c.checkout:get() ~= "worktree" then ui.t("chat.where.branch.switches"):get()
 					else nil,
 			})
 		end
@@ -608,7 +637,16 @@ function M.bind(c: Choices)
 		if pinned and pinned.project == p.id and pinned.branch == name and pinned.cwd then
 			return { project = p.id, device = p.device, branch = name, cwd = pinned.cwd, worktree = false }
 		end
-		return { project = p.id, device = p.device, branch = name, cwd = p.path, worktree = false }
+		local current: string? = nil
+		local known = false
+		for _, ref in refs:peek().list do
+			if ref.current then
+				current = ref.name
+			end
+			known = known or ref.name == name
+		end
+		local switch = if p.git and name and known and current and name ~= current then name else nil
+		return { project = p.id, device = p.device, branch = name, cwd = p.path, worktree = false, switch = switch }
 	end
 
 	return {

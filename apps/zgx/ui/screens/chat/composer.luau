@@ -1208,58 +1208,77 @@ local function Composer(): Node
 		-- (The id its agent was started early for, if it was: the send goes
 		-- into that agent.)
 		local warmed = warm.take()
-		sessions
-			.create({
-				id = warmed,
-				project = plan.project,
-				device = if plan.project then nil else plan.device,
-				branch = plan.branch,
-				cwd = if plan.worktree then nil else plan.cwd,
-				cloud = plan.cloud,
-			})
-			:after(function(made: any)
-				local id = if plan.cloud and type(made) == "table" then made.id else made
-				if type(id) ~= "string" then
+		local function start()
+			sessions
+				.create({
+					id = warmed,
+					project = plan.project,
+					device = if plan.project then nil else plan.device,
+					branch = plan.branch,
+					cwd = if plan.worktree then nil else plan.cwd,
+					cloud = plan.cloud,
+				})
+				:after(function(made: any)
+					local id = if plan.cloud and type(made) == "table" then made.id else made
+					if type(id) ~= "string" then
+						if warmed then
+							store.unwarm(warmed)
+						end
+						failed()
+						return
+					end
+					if plan.cloud then
+						plan.cwd = if type(made.cwd) == "string" and made.cwd ~= "" then made.cwd else nil
+					end
+					req.session = id
+					req.fresh = true
+					route.claim_workspace(id)
+					-- Sent from here: its turn holds the runway as it opens.
+					req.message_id = store.new_id()
+					T.sent_here(req.message_id :: string)
+					req.cwd = plan.cwd
+					req.worktree = plan.worktree
+					-- Opened first, then sent: the host shows a prompt at once
+					-- only for the chat it has open, so the new page has your
+					-- message from its first frame, sending, rather than nothing
+					-- until the engine's first word. (Sent after it, it waited
+					-- for the transcript, an empty page meanwhile.) A send that
+					-- fails then says so on that message, with Retry, as any
+					-- chat's does.
+					own_notice:set(nil)
+					store.open(id)
+					-- (Down with its prompt: the dock's one slide.)
+					slide_to = id
+					route.open_session(id)
+					store.send(req):after(function() end, function(_e: any) end)
+				end, function(e: any)
+					-- (Never made: the agent started for it goes.)
 					if warmed then
 						store.unwarm(warmed)
 					end
-					failed()
-					return
-				end
-				if plan.cloud then
-					plan.cwd = if type(made.cwd) == "string" and made.cwd ~= "" then made.cwd else nil
-				end
-				req.session = id
-				req.fresh = true
-				route.claim_workspace(id)
-				-- Sent from here: its turn holds the runway as it opens.
-				req.message_id = store.new_id()
-				T.sent_here(req.message_id :: string)
-				req.cwd = plan.cwd
-				req.worktree = plan.worktree
-				-- Opened first, then sent: the host shows a prompt at once
-				-- only for the chat it has open, so the new page has your
-				-- message from its first frame, sending, rather than nothing
-				-- until the engine's first word. (Sent after it, it waited
-				-- for the transcript, an empty page meanwhile.) A send that
-				-- fails then says so on that message, with Retry, as any
-				-- chat's does.
-				own_notice:set(nil)
-				store.open(id)
-				-- (Down with its prompt: the dock's one slide.)
-				slide_to = id
-				route.open_session(id)
-				store.send(req):after(function() end, function(_e: any) end)
-			end, function(e: any)
-				-- (Never made: the agent started for it goes.)
+					-- (A Cloud chat's reason is said in words; an outcome word isn't.)
+					local why = if plan.cloud and type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
+						then e.message
+						else nil
+					failed(why)
+				end)
+		end
+		if not plan.switch then
+			start()
+			return
+		end
+		local switch = plan.switch :: string
+		store
+			.switch_ref(plan.cwd :: string, switch, if plan.device ~= sessions.here:peek() then plan.device else nil)
+			:after(start, function(e: any)
 				if warmed then
 					store.unwarm(warmed)
 				end
-				-- (A Cloud chat's reason is said in words; an outcome word isn't.)
-				local why = if plan.cloud and type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
-					then e.message
-					else nil
-				failed(why)
+				local said = if type(e) == "table" then e.message else e
+				local why = if type(said) == "string" and string.find(said, " ", 1, true) then said else locale.s("chat.composer.didnt_start")
+				ui.after(0, function()
+					failed(locale.s("chat.composer.couldnt_switch", { branch = switch, why = why }))
+				end)
 			end)
 	end
 

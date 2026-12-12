@@ -170,7 +170,62 @@ ui.effect(function()
 		return
 	end
 	sent, sent_at, last_placed = mine, ui.now(), mine
+	local function ensure(id: string)
+		local w = worktree.all:peek()[worktree.of(id, true) or ""]
+		if w and w.id == id then
+			worktree.ensure(w)
+		end
+	end
+	for _, id in mine.pinned do
+		ensure(id)
+	end
+	for _, s in mine.sections do
+		for _, id in s.sessions do
+			ensure(id)
+		end
+	end
 	sessions.place(mine)
+end)
+-- With workspace rows, a chat pinned or put in a section stands for its workspace.
+ui.effect(function()
+	if not worktree.on:get() or sessions.now:get().state ~= "ready" then
+		return
+	end
+	local p = plain(shared.places:get())
+	local all = worktree.all:get()
+	local function row_of(id: string): string
+		local w = all[worktree.of(id, true) or ""]
+		return if w then w.id else id
+	end
+	local changed = false
+	local function swap(list: { string }): { string }
+		local out: { string } = {}
+		for _, id in list do
+			local row = row_of(id)
+			changed = changed or row ~= id
+			if not table.find(out, row) then
+				table.insert(out, row)
+			else
+				changed = true
+			end
+		end
+		return out
+	end
+	local pinned = swap(p.pinned)
+	for _, s in p.sections do
+		local kept: { string } = {}
+		for _, id in swap(s.sessions) do
+			if table.find(pinned, id) then
+				changed = true
+			else
+				table.insert(kept, id)
+			end
+		end
+		s.sessions = kept
+	end
+	if changed then
+		shared.places:set({ pinned = pinned, sections = p.sections })
+	end
 end)
 -- Your sections' folds are the engine's, on every device: what it says
 -- folds them here, and folding one here tells it.
@@ -234,7 +289,7 @@ ui.effect(function()
 	if s and rolled() then
 		local w = worktree.get(worktree.of(s))
 		if w then
-			s = w.lead
+			s = w.id
 		end
 	end
 	if shared.selected:peek() ~= s then
@@ -351,6 +406,41 @@ end
 local shelf = ui.computed(function(): { any }
 	local names = devices()
 	local out = {}
+	if worktree.on:get() then
+		local listed: { [string]: boolean } = {}
+		for _, c in sessions.archived:get() do
+			local key = worktree.archived_of(c.id)
+			local w = if key then worktree.archived:get()[key] else nil
+			if w and not listed[key :: string] then
+				listed[key :: string] = true
+				local lead = w.chats[1]
+				table.insert(out, {
+					id = w.id,
+					title = worktree.title(w),
+					time = c.updated,
+					created = w.created,
+					agent = lead.agent,
+					harness = lead.harness,
+					agent_icon = lead.agent_icon,
+					device = names[w.device] or locale.s("shell.sidebar.unknown_device"),
+					branch = if w.main then nil else w.branch,
+				})
+			elseif not w then
+				table.insert(out, {
+					id = c.id,
+					title = c.title,
+					time = c.updated,
+					created = c.created,
+					agent = c.agent,
+					harness = c.harness,
+					agent_icon = c.agent_icon,
+					device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
+					branch = c.branch,
+				})
+			end
+		end
+		return out
+	end
 	for _, c in sessions.archived:get() do
 		table.insert(out, {
 			id = c.id,
@@ -564,7 +654,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			local lead = lead_of[w.lead]
 			local busy = worktree.working(w)
 			table.insert(group.sessions, kept({
-				id = w.lead,
+				id = w.id,
 				title = worktree.title(w, if w.project then names_of[w.project] else nil),
 				status = status :: any,
 				time = if on_shelf == "asleep" and asleep then activity.wakes_in(asleep) else w.updated,
@@ -1057,7 +1147,7 @@ M.order = ui.computed(function(): { string }
 	for _, id in rows do
 		local key = worktree.of(id)
 		local w = worktree.get(key)
-		table.insert(out, if w and w.lead == id then worktree.resume(w.key) or id else id)
+		table.insert(out, if w and w.id == id then worktree.resume(w.key) or w.lead else id)
 	end
 	return out
 end)
@@ -1145,9 +1235,30 @@ local function put_away(id: string, failed: (any) -> ())
 end
 
 function M.archive(id: string)
+	local home = if rolled() then worktree.all:peek()[worktree.of(id, true) or ""] else nil
+	if home and home.id == id then
+		M.archive_row(id)
+		return
+	end
 	local failed = archive_failed(title_of(id))
+	if home and home.lead == id and #home.chats > 1 then
+		worktree.freeze(home)
+	end
 	session_tabs.leave({ id })
 	put_away(id, failed)
+end
+
+function M.unarchive(id: string)
+	local key = worktree.archived_of(id)
+	local w = if key then worktree.archived:peek()[key] else nil
+	if not w or w.id ~= id then
+		sessions.unarchive(id)
+		return
+	end
+	worktree.set_archived(w, false)
+	for _, c in w.chats do
+		sessions.unarchive(c.id)
+	end
 end
 
 local function row_worktree(id: string): worktree.Worktree?
@@ -1155,7 +1266,7 @@ local function row_worktree(id: string): worktree.Worktree?
 		return nil
 	end
 	local w = worktree.get(worktree.of(id))
-	return if w and w.lead == id then w else nil
+	return if w and w.id == id then w else nil
 end
 
 local function worktree_busy(w: worktree.Worktree): boolean
@@ -1203,10 +1314,41 @@ function M.archive_row(id: string)
 		table.insert(ids, c.id)
 	end
 	local failed = archive_failed(worktree.title(w))
+	worktree.freeze(w)
+	worktree.set_archived(w, true)
 	session_tabs.leave(ids)
 	for _, member in ids do
 		put_away(member, failed)
 	end
+end
+
+function M.delete_workspace(w: worktree.Worktree)
+	local ids: { string } = {}
+	for _, c in w.chats do
+		table.insert(ids, c.id)
+	end
+	local title = worktree.title(w)
+	local told = false
+	session_tabs.leave(ids)
+	for _, member in ids do
+		if terminal_agents.is(member) then
+			terminal_agents.close(member)
+		else
+			sessions.delete(member):after(function() end, function(err: any)
+				if told then
+					return
+				end
+				told = true
+				ds.toast.show {
+					title = locale.s("shell.sidebar.session.couldnt_delete", { title = title }),
+					body = if type(err) == "string" and err ~= "" then err else nil,
+					tone = "warning",
+				}
+			end)
+		end
+	end
+	put(w.id, nil)
+	worktree.forget(w)
 end
 
 function M.new_in_worktree(id: string?, fresh: boolean?)
@@ -1244,7 +1386,8 @@ M.pin = function(id: string)
 end
 
 local function menu(id: string): { any }?
-	local c = chat(id)
+	local tree = row_worktree(id)
+	local c = chat(if tree then tree.lead else id)
 	if not c then
 		return nil
 	end
@@ -1289,12 +1432,12 @@ local function menu(id: string): { any }?
 			end,
 		},
 	}
-	if not terminal_agents.is(id) then
+	if not terminal_agents.is(c.id) then
 		table.insert(copies, {
 			label = locale.s("shell.sidebar.menu.naive_link"),
 			icon = "arrow-up-right",
 			on_select = function()
-				sessions.link(id):after(function(link: any)
+				sessions.link(c.id):after(function(link: any)
 					copy(if type(link) == "string" then link else nil, locale.s("shell.sidebar.menu.naive_link"))
 				end, function()
 					ds.toast.show { title = locale.s("shell.sidebar.menu.link_not_ready"), tone = "danger" }
@@ -1385,7 +1528,7 @@ local function menu(id: string): { any }?
 					label = locale.s("shell.activity.stop_waiting"),
 					icon = "close-circle",
 					on_select = function()
-						sessions.stop_waiting(id):after(function() end, function()
+						sessions.stop_waiting(c.id):after(function() end, function()
 							ds.toast.show { title = locale.s("shell.activity.stop_waiting_failed"), tone = "danger" }
 						end)
 					end,
@@ -1394,8 +1537,7 @@ local function menu(id: string): { any }?
 			end
 		end
 	end
-	local tree = row_worktree(id)
-	local agent = terminal_agents.is(id)
+	local agent = not tree and terminal_agents.is(id)
 	local here = tree ~= nil and worktree.of(route.current:peek().session, true) == tree.key
 	local entries = {
 		if tree
@@ -1466,6 +1608,10 @@ local function menu(id: string): { any }?
 					delete_sides:set(sides)
 					deleting:set(id)
 					delete_open:set(true)
+				end
+				if tree then
+					ask(0, 0)
+					return
 				end
 				sessions.deleted_with(id):after(function(with: any)
 					ask(tonumber(with and with.subagents) or 0, tonumber(with and with.sides) or 0)
@@ -1680,6 +1826,11 @@ end
 local function delete_dialog(): Node
 	local function says(): string
 		local id = deleting:get()
+		local w = if id then row_worktree(id) else nil
+		if w then
+			local t = string.gsub(worktree.title(w), "%s+", " ")
+			return locale.s("shell.sidebar.session.will_delete_workspace", { title = if t ~= "" then t else locale.s("shell.sidebar.session.new_session"), n = #w.chats })
+		end
 		local c = if id then chat(id) else nil
 		local t = if c and c.title ~= "" then (string.gsub(c.title, "%s+", " ")) else locale.s("shell.sidebar.session.new_session")
 		local will = locale.s("shell.sidebar.session.will_delete", { title = t })
@@ -1696,7 +1847,10 @@ local function delete_dialog(): Node
 	end
 	return ds.Dialog {
 		open = delete_open,
-		title = ui.t("shell.sidebar.session.delete_title") :: any,
+		title = function(): string
+			local id = deleting:get()
+			return locale.s(if id and row_worktree(id) then "shell.sidebar.session.delete_workspace_title" else "shell.sidebar.session.delete_title")
+		end,
 		tone = "danger",
 		size = "sm",
 		confirm = {
@@ -1705,6 +1859,11 @@ local function delete_dialog(): Node
 				local id = deleting:peek()
 				deleting:set(nil)
 				if not id then
+					return
+				end
+				local w = row_worktree(id)
+				if w then
+					M.delete_workspace(w)
 					return
 				end
 				-- (Its title now: refused, the window has already left it.)
@@ -1852,7 +2011,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			route.settings("activity")
 		end,
 		on_unarchive = function(id: string)
-			sessions.unarchive(id)
+			M.unarchive(id)
 		end,
 		pages = ui.shared("plugins.pages", {} :: { any }),
 		on_page = function(page: any)
@@ -1888,7 +2047,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_card = if props.island
 			then nil
 			else function(c: Card?)
-				M.card:set(c)
+				M.card:set(if c then { id = worktree.chat_for(c.id), x = c.x, y = c.y, w = c.w, h = c.h } else nil)
 			end,
 		on_rename = function(id: string, title: string)
 			local w = row_worktree(id)
@@ -1943,10 +2102,10 @@ function M.rename(id: string)
 		renaming_row:set(id)
 		return
 	end
+	local w = row_worktree(id)
 	local c = chat(id)
-	if c then
-		local w = row_worktree(id)
-		new_title:set(if w then worktree.title(w) else c.title)
+	if w or c then
+		new_title:set(if w then worktree.title(w) else (c :: sessions.Chat).title)
 		renaming:set(id)
 		rename_open:set(true)
 	end

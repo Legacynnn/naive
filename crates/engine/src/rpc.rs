@@ -7181,6 +7181,21 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_desk_changes_ride_the_pin_mutation() {
+        let p: MutateParams = parse_params(serde_json::json!({
+            "op": "changeSidebarPin",
+            "change": {"action": "desk", "change": {"action": "rename", "id": "d-1", "title": "Login"}},
+        }))
+        .expect("sidebar desk params");
+        assert!(matches!(
+            p,
+            MutateParams::ChangeSidebarPin { change: naive_proto::SidebarPinChange::Desk {
+                change: naive_proto::SidebarDeskChange::Rename { id, title } } }
+                if id == "d-1" && title == "Login"
+        ));
+    }
+
+    #[test]
     fn local_device_is_not_forwardable() {
         assert!(!forwardable(methods::LOCAL_DEVICE));
         assert!(!forwardable(methods::FOCUS_CHAT));

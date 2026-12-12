@@ -2686,11 +2686,13 @@
       "session": {
         "new_session": "New session",
         "will_delete": "“{title}” will be permanently deleted. This can’t be undone.",
+        "will_delete_workspace": "{n, plural, one {“{title}” and its chat will be permanently deleted. This can’t be undone.} other {“{title}” and its # chats will be permanently deleted. This can’t be undone.}}",
         "will_delete_with": "{will} {also}",
         "also_deletes_side": "{n, plural, one {This also deletes its side chat.} other {This also deletes its # side chats.}}",
         "also_deletes_subagents": "{n, plural, one {This also deletes its subagent.} other {This also deletes its # subagents.}}",
         "also_deletes_both": "This also deletes its {subagents, plural, one {# subagent} other {# subagents}} and {sides, plural, one {# side chat} other {# side chats}}.",
         "delete_title": "Delete session?",
+        "delete_workspace_title": "Delete workspace?",
         "couldnt_delete": "Couldn’t delete “{title}”",
         "rename_title": "Rename session",
         "name": "Name",
@@ -3163,7 +3165,8 @@
       "branch": {
         "default": "Default",
         "current": "Current",
-        "worktree": "Worktree"
+        "worktree": "Worktree",
+        "switches": "Switches here when sent"
       },
       "branches_empty": {
         "no_matches": "No matches",
@@ -3193,6 +3196,7 @@
       "starting_cloud": "Starting a Cloud machine…",
       "starting": "Starting the chat…",
       "didnt_start": "The chat didn't start",
+      "couldnt_switch": "Couldn’t switch to {branch}: {why}",
       "attach_files": "Attach files",
       "edit_locked": "That message is being edited on another device",
       "edit_unavailable": "That message can't be edited now",

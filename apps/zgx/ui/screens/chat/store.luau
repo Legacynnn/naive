@@ -232,6 +232,10 @@ function M.refs(path: string, device: string?): any
 	return ui.call("chat.refs", { path = path, device = device })
 end
 
+function M.switch_ref(path: string, ref: string, device: string?): any
+	return ui.call("chat.switch_ref", { path = path, ref = ref, device = device })
+end
+
 -- The clipboard's picture written out as a PNG to send (src/pasted.rs): a
 -- promise of its path, nil when the clipboard holds none.
 function M.paste_image(): any

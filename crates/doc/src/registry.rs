@@ -47,6 +47,7 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod repository_looks;
 mod row_cache;
+mod sidebar_desks;
 mod sidebar_pins;
 mod sidebar_sections;
 
@@ -1971,6 +1972,8 @@ impl RegistryDoc {
     pub fn sidebar_preferences(&self) -> Option<SidebarPreferences> {
         self.sidebar_pins_initialized().then(|| SidebarPreferences {
             sections: self.sidebar_sections(),
+            desks: self.sidebar_desks(),
+            desk_of: self.sidebar_desk_of(),
             pinned_session_ids: self
                 .ordered_sidebar_pins()
                 .into_iter()
@@ -2002,6 +2005,12 @@ impl RegistryDoc {
         let initialized = self.sidebar_pins_initialized();
         self.initialize_sidebar_pins();
         let known: std::collections::HashSet<String> = chat_ids.map(str::to_owned).collect();
+        let stale = self.stale_sidebar_desk_of(&known);
+        for chat in &stale {
+            self.write_sidebar_desk_of(chat, None);
+        }
+        let known: std::collections::HashSet<String> =
+            known.into_iter().chain(self.live_sidebar_desk_ids()).collect();
         let removed: Vec<_> = self
             .ordered_sidebar_pins()
             .into_iter()
@@ -2012,7 +2021,7 @@ impl RegistryDoc {
                 session_id: id.clone(),
             })?;
         }
-        Ok(!initialized || !removed.is_empty())
+        Ok(!initialized || !removed.is_empty() || !stale.is_empty())
     }
 
     pub fn read_all(&self) -> Result<WorkspaceState, DocError> {

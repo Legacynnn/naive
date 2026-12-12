@@ -34,6 +34,29 @@ pub struct SidebarPreferences {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub desks: Vec<SidebarDesk>,
+    #[serde(default)]
+    pub desk_of: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarDesk {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub created: i64,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// A user-named sidebar section. Archived sessions retain membership so restoring
@@ -63,6 +86,10 @@ pub struct SidebarPreferencesState {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub desks: Vec<SidebarDesk>,
+    #[serde(default)]
+    pub desk_of: std::collections::BTreeMap<String, String>,
 }
 
 impl SidebarPreferencesState {

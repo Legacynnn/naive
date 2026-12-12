@@ -3225,3 +3225,343 @@ fn a_broken_delta_chain_keeps_its_pending_writes() {
     let ids: Vec<String> = loaded.read_chats().unwrap().into_iter().map(|c| c.id).collect();
     assert_eq!(ids, ["after", "kept"], "the pending write after the break was lost");
 }
+
+fn desk_change(doc: &mut RegistryDoc, change: naive_proto::SidebarDeskChange) {
+    doc.change_sidebar_pin(&naive_proto::SidebarPinChange::Desk { change })
+        .unwrap();
+}
+
+fn desk(id: &str, title: &str) -> naive_proto::SidebarDesk {
+    naive_proto::SidebarDesk {
+        id: id.into(),
+        title: title.into(),
+        project: Some("space".into()),
+        device: Some("a".into()),
+        cwd: Some(format!("/w/{id}")),
+        branch: Some(id.into()),
+        created: 1_700_000_000,
+        archived: false,
+    }
+}
+
+#[test]
+fn sidebar_desks_are_created_assigned_and_reach_other_devices() {
+    use naive_proto::SidebarDeskChange::*;
+    let mut a = RegistryDoc::new("a");
+    let mut b = RegistryDoc::new("b");
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    a.upsert_chat(&chat("one", "a")).unwrap();
+    a.upsert_chat(&chat("two", "a")).unwrap();
+    desk_change(&mut a, Upsert { desk: desk("d1", "Login") });
+    let mut fresh = desk("d0", "");
+    fresh.created = 0;
+    desk_change(&mut a, Upsert { desk: fresh });
+    for id in ["one", "two"] {
+        desk_change(
+            &mut a,
+            Assign {
+                session_id: id.into(),
+                desk_id: Some("d1".into()),
+            },
+        );
+    }
+    let refused = a.change_sidebar_pin(&naive_proto::SidebarPinChange::Desk {
+        change: Assign {
+            session_id: "one".into(),
+            desk_id: Some("nowhere".into()),
+        },
+    });
+    assert!(refused.is_err());
+    assert!(
+        a.change_sidebar_pin(&naive_proto::SidebarPinChange::Desk {
+            change: Assign {
+                session_id: "absent".into(),
+                desk_id: Some("d1".into()),
+            },
+        })
+        .is_err()
+    );
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let prefs = b.sidebar_preferences().unwrap();
+    assert_eq!(prefs, a.sidebar_preferences().unwrap());
+    assert_eq!(
+        prefs.desks.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["d1", "d0"]
+    );
+    assert_eq!(prefs.desks[0], desk("d1", "Login"));
+    assert!(prefs.desks[1].created > 1_700_000_000);
+    assert_eq!(prefs.desk_of.get("one").map(String::as_str), Some("d1"));
+    assert_eq!(prefs.desk_of.get("two").map(String::as_str), Some("d1"));
+    desk_change(
+        &mut b,
+        Assign {
+            session_id: "two".into(),
+            desk_id: None,
+        },
+    );
+    desk_change(
+        &mut b,
+        Move {
+            id: "d0".into(),
+            after: None,
+            before: Some("d1".into()),
+        },
+    );
+    server_round(&mut server, &mut seq, &mut [&mut b, &mut a]);
+    let prefs = a.sidebar_preferences().unwrap();
+    assert!(!prefs.desk_of.contains_key("two"));
+    assert_eq!(
+        prefs.desks.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["d0", "d1"]
+    );
+    let mut moved = desk("d1", "Other");
+    moved.branch = Some("renamed-branch".into());
+    desk_change(&mut a, Upsert { desk: moved });
+    let d1 = a.sidebar_preferences().unwrap().desks[1].clone();
+    assert_eq!(d1.title, "Login");
+    assert_eq!(d1.branch.as_deref(), Some("renamed-branch"));
+}
+
+#[test]
+fn sidebar_desks_concurrent_assigns_converge_and_both_chats_join() {
+    use naive_proto::SidebarDeskChange::*;
+    for reverse in [false, true] {
+        let mut a = RegistryDoc::new("a");
+        let mut b = RegistryDoc::new("b");
+        let mut server = HashMap::new();
+        let mut seq = 0;
+        for id in ["x", "y"] {
+            a.upsert_chat(&chat(id, "a")).unwrap();
+        }
+        desk_change(&mut a, Upsert { desk: desk("d1", "One") });
+        desk_change(&mut a, Upsert { desk: desk("d2", "Two") });
+        server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+        let assign = |doc: &mut RegistryDoc, chat: &str, desk: &str| {
+            desk_change(
+                doc,
+                Assign {
+                    session_id: chat.into(),
+                    desk_id: Some(desk.into()),
+                },
+            )
+        };
+        assign(&mut a, "x", "d1");
+        assign(&mut b, "x", "d2");
+        assign(&mut a, "y", "d1");
+        assign(&mut b, "y", "d1");
+        if reverse {
+            server_round(&mut server, &mut seq, &mut [&mut b, &mut a]);
+        } else {
+            server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+        }
+        let prefs = a.sidebar_preferences().unwrap();
+        assert_eq!(prefs, b.sidebar_preferences().unwrap());
+        assert!(matches!(prefs.desk_of["x"].as_str(), "d1" | "d2"));
+        assert_eq!(prefs.desk_of["y"], "d1");
+    }
+}
+
+#[test]
+fn sidebar_desks_rename_and_archive_on_two_devices_both_hold() {
+    use naive_proto::SidebarDeskChange::*;
+    let mut a = RegistryDoc::new("a");
+    let mut b = RegistryDoc::new("b");
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    desk_change(&mut a, Upsert { desk: desk("d1", "Old") });
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    desk_change(
+        &mut a,
+        Rename {
+            id: "d1".into(),
+            title: "New".into(),
+        },
+    );
+    desk_change(
+        &mut b,
+        Archive {
+            id: "d1".into(),
+            archived: true,
+        },
+    );
+    server_round(&mut server, &mut seq, &mut [&mut b, &mut a]);
+    let prefs = a.sidebar_preferences().unwrap();
+    assert_eq!(prefs, b.sidebar_preferences().unwrap());
+    assert_eq!(prefs.desks[0].title, "New");
+    assert!(prefs.desks[0].archived);
+    desk_change(
+        &mut a,
+        Archive {
+            id: "d1".into(),
+            archived: false,
+        },
+    );
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert!(!b.sidebar_preferences().unwrap().desks[0].archived);
+}
+
+#[test]
+fn sidebar_desks_delete_tombstones_and_never_revives() {
+    use naive_proto::SidebarDeskChange::*;
+    let mut a = RegistryDoc::new("a");
+    let mut b = RegistryDoc::new("b");
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    a.upsert_chat(&chat("one", "a")).unwrap();
+    desk_change(&mut a, Upsert { desk: desk("d1", "Gone") });
+    desk_change(
+        &mut a,
+        Assign {
+            session_id: "one".into(),
+            desk_id: Some("d1".into()),
+        },
+    );
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    desk_change(&mut b, Delete { id: "d1".into() });
+    desk_change(
+        &mut a,
+        Rename {
+            id: "d1".into(),
+            title: "Meanwhile".into(),
+        },
+    );
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    for doc in [&mut a, &mut b] {
+        let prefs = doc.sidebar_preferences().unwrap();
+        assert!(prefs.desks.is_empty());
+        assert!(prefs.desk_of.is_empty());
+        desk_change(doc, Upsert { desk: desk("d1", "Back") });
+        desk_change(
+            doc,
+            Import {
+                desks: vec![desk("d1", "Back")],
+                desk_of: Default::default(),
+            },
+        );
+        assert!(doc.sidebar_preferences().unwrap().desks.is_empty());
+        assert!(
+            doc.change_sidebar_pin(&naive_proto::SidebarPinChange::Desk {
+                change: Assign {
+                    session_id: "one".into(),
+                    desk_id: Some("d1".into()),
+                },
+            })
+            .is_err()
+        );
+    }
+    assert!(a.chat("one").unwrap().is_some());
+}
+
+#[test]
+fn sidebar_desks_import_skips_existing_rows() {
+    use naive_proto::SidebarDeskChange::*;
+    let mut a = RegistryDoc::new("a");
+    let mut b = RegistryDoc::new("b");
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    for id in ["one", "two", "three"] {
+        a.upsert_chat(&chat(id, "a")).unwrap();
+    }
+    desk_change(&mut a, Upsert { desk: desk("d1", "Kept") });
+    desk_change(
+        &mut a,
+        Assign {
+            session_id: "one".into(),
+            desk_id: None,
+        },
+    );
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let import = Import {
+        desks: vec![desk("d1", "Imported"), desk("d2", "New")],
+        desk_of: [
+            ("one".to_string(), "d2".to_string()),
+            ("two".to_string(), "d2".to_string()),
+            ("three".to_string(), "gone".to_string()),
+            ("absent".to_string(), "d2".to_string()),
+        ]
+        .into(),
+    };
+    desk_change(&mut b, import.clone());
+    desk_change(&mut b, import);
+    let mut b = RegistryDoc::from_bytes(&b.to_bytes().unwrap(), "b").unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut b, &mut a]);
+    let prefs = a.sidebar_preferences().unwrap();
+    assert_eq!(prefs, b.sidebar_preferences().unwrap());
+    assert_eq!(
+        prefs
+            .desks
+            .iter()
+            .map(|d| (d.id.as_str(), d.title.as_str()))
+            .collect::<Vec<_>>(),
+        [("d1", "Kept"), ("d2", "New")]
+    );
+    assert_eq!(
+        prefs.desk_of,
+        [("two".to_string(), "d2".to_string())].into()
+    );
+}
+
+#[test]
+fn sidebar_desks_can_be_pinned_and_sectioned_and_reconcile_keeps_them() {
+    use naive_proto::{SidebarDeskChange::*, SidebarPinChange, SidebarSectionChange};
+    let mut doc = RegistryDoc::new("a");
+    doc.upsert_chat(&chat("chat", "a")).unwrap();
+    for id in ["pinned-desk", "filed-desk", "archived-desk", "deleted-desk"] {
+        desk_change(&mut doc, Upsert { desk: desk(id, id) });
+    }
+    desk_change(
+        &mut doc,
+        Assign {
+            session_id: "chat".into(),
+            desk_id: Some("pinned-desk".into()),
+        },
+    );
+    for id in ["pinned-desk", "archived-desk", "deleted-desk"] {
+        doc.change_sidebar_pin(&SidebarPinChange::Pin {
+            session_id: id.into(),
+            after: None,
+            before: None,
+        })
+        .unwrap();
+    }
+    section_change(
+        &mut doc,
+        SidebarSectionChange::Create {
+            id: "focus".into(),
+            name: "Focus".into(),
+        },
+    );
+    section_change(
+        &mut doc,
+        SidebarSectionChange::Assign {
+            session_id: "filed-desk".into(),
+            section_id: Some("focus".into()),
+            after: None,
+            before: None,
+        },
+    );
+    desk_change(
+        &mut doc,
+        Archive {
+            id: "archived-desk".into(),
+            archived: true,
+        },
+    );
+    desk_change(&mut doc, Delete { id: "deleted-desk".into() });
+    assert!(
+        doc.change_sidebar_pin(&SidebarPinChange::Pin {
+            session_id: "deleted-desk".into(),
+            after: None,
+            before: None,
+        })
+        .is_err()
+    );
+    doc.delete_chat("chat").unwrap();
+    assert!(doc.reconcile_sidebar_pins(true).unwrap());
+    let prefs = doc.sidebar_preferences().unwrap();
+    assert_eq!(prefs.pinned_session_ids, ["pinned-desk", "archived-desk"]);
+    assert_eq!(prefs.sections[0].session_ids, ["filed-desk"]);
+    assert!(prefs.desk_of.is_empty());
+    assert!(!doc.reconcile_sidebar_pins(true).unwrap());
+}

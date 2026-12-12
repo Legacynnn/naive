@@ -124,6 +124,7 @@ const INVOKES: &[&str] = &[
     "prepare",
     "reveal",
     "sessions.collapse",
+    "sessions.desks",
     "sessions.places",
     "sessions.seen",
     "sound.play",

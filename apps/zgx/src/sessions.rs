@@ -19,7 +19,9 @@
 //!                 side chats, newest first; `child_kind` "subagent" or
 //!                 "side" for one a Naive chat started, none for the person's),
 //!     places = { pinned = { id }, sections = { { id, name, sessions = { id },
-//!                collapsed } } },
+//!                collapsed } },
+//!                desks? = { { id, title, project?, device?, cwd?, branch?,
+//!                created, archived } }, desk_of? = { [chat id] = desk id } },
 //!     archived = { chat, … } (as `chats`, the most recently moved first),
 //!     places_ready,
 //!     connection = "unsaved" | "offline" | "reconnecting" | nil }
@@ -50,6 +52,10 @@
 //!                                  from what the engine has go to it one at
 //!                                  a time, in order (a later drop never
 //!                                  overtakes an earlier one)
+//!   sessions.desks({ desks?, desk_of? }) (an action)
+//!                                  the workspaces as the sidebar now has them,
+//!                                  through the same queue (none left out of
+//!                                  it changes nothing)
 //!   sessions.rename_project({ id, name })
 //!   sessions.set_project_icon({ id, emoji?, image?, hue? })
 //!                                  its picture, whole, on every device (an
@@ -67,7 +73,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     rc::Rc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -100,9 +106,23 @@ struct Section {
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
+struct Desk {
+    id: String,
+    title: String,
+    project: Option<String>,
+    device: Option<String>,
+    cwd: Option<String>,
+    branch: Option<String>,
+    created: i64,
+    archived: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Debug)]
 struct Places {
     pinned: Vec<String>,
     sections: Vec<Section>,
+    desks: Vec<Desk>,
+    desk_of: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -969,8 +989,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let collapsed = args.field("collapsed").is_some_and(Value::truthy);
         a.collapse(id, collapsed);
     });
-    let a = s;
+    let a = s.clone();
     host.action("sessions.places", move |wanted| a.want(places_of_value(&wanted)));
+    let a = s;
+    host.action("sessions.desks", move |wanted| a.want_desks(&wanted));
 }
 
 /// The other devices online now, as the sidebar judges it (a Cloud one's no
@@ -1376,6 +1398,14 @@ impl Sessions {
                 ])
             })
             .collect();
+        let mut place_fields = vec![("pinned", ids(&places.pinned)), ("sections", Value::List(sections.into()))];
+        if self.desks_on() {
+            place_fields.push(("desks", Value::List(places.desks.iter().map(desk_value).collect())));
+            place_fields.push((
+                "desk_of",
+                Value::record(places.desk_of.iter().map(|(chat, desk)| (chat.as_str(), Value::from(desk.as_str())))),
+            ));
+        }
         let value = Value::record([
             ("state", Value::from(state)),
             ("here", here.as_deref().map_or(Value::Nil, Value::from)),
@@ -1384,10 +1414,7 @@ impl Sessions {
             ("chats", chats),
             ("children", children),
             ("archived", archived),
-            (
-                "places",
-                Value::record([("pinned", ids(&places.pinned)), ("sections", Value::List(sections.into()))]),
-            ),
+            ("places", Value::record(place_fields)),
             ("places_ready", Value::Bool(self.places_ready.get())),
             ("connection", connection(&self.connectivity.borrow()).map_or(Value::Nil, Value::from)),
         ]);
@@ -1602,12 +1629,47 @@ impl Sessions {
                     s.collapsed = old.collapsed;
                 }
             }
+            wanted.desks = expected.desks.clone();
+            wanted.desk_of = expected.desk_of.clone();
             if *expected == wanted {
                 return;
             }
             changes(&expected, &wanted)
         };
         *self.expected.borrow_mut() = wanted;
+        self.queue.borrow_mut().extend(changes);
+        self.publish();
+        self.drain();
+    }
+
+    fn desks_on(&self) -> bool {
+        let here = self.here.borrow();
+        let supported = self.devices.borrow().as_array().into_iter().flatten().any(|d| {
+            here.as_deref().is_some_and(|here| d["id"].as_str() == Some(here))
+                && d["capabilities"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|c| c.as_str() == Some(naive_proto::capabilities::SIDEBAR_DESKS_V1)))
+        });
+        let state = self.connectivity.borrow()["state"].as_str().map(str::to_owned);
+        supported && state.is_some_and(|state| state != "disabled")
+    }
+
+    fn want_desks(self: &Rc<Self>, wanted: &Value) {
+        if !self.desks_on() {
+            return;
+        }
+        let changes = {
+            let expected = self.expected.borrow();
+            let mut next = expected.clone();
+            (next.desks, next.desk_of) = desks_of_value(wanted, &expected);
+            if *expected == next {
+                return;
+            }
+            let changes = desk_changes(&expected, &next);
+            drop(expected);
+            *self.expected.borrow_mut() = next;
+            changes
+        };
         self.queue.borrow_mut().extend(changes);
         self.publish();
         self.drain();
@@ -1950,7 +2012,31 @@ fn places_of_json(value: &Json) -> Places {
     let ids = |v: &Json| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|i| i.as_str().map(Into::into)).collect()
     };
+    let some = |v: &Json| v.as_str().filter(|v| !v.is_empty()).map(str::to_owned);
     Places {
+        desks: value["desks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| {
+                Some(Desk {
+                    id: d["id"].as_str()?.into(),
+                    title: d["title"].as_str().unwrap_or_default().into(),
+                    project: some(&d["project"]),
+                    device: some(&d["device"]),
+                    cwd: some(&d["cwd"]),
+                    branch: some(&d["branch"]),
+                    created: d["created"].as_i64().unwrap_or(0),
+                    archived: d["archived"].as_bool().unwrap_or(false),
+                })
+            })
+            .collect(),
+        desk_of: value["deskOf"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(chat, desk)| Some((chat.clone(), desk.as_str().filter(|d| !d.is_empty())?.to_owned())))
+            .collect(),
         pinned: ids(&value["pinnedSessionIds"]),
         sections: value["sections"]
             .as_array()
@@ -1985,7 +2071,116 @@ fn places_of_value(value: &Value) -> Places {
             })
             .filter(|s| !s.id.is_empty())
             .collect(),
+        ..Places::default()
     }
+}
+
+fn present(value: Option<&Value>) -> Option<&Value> {
+    value.filter(|v| !matches!(v, Value::Nil))
+}
+
+fn desks_of_value(value: &Value, expected: &Places) -> (Vec<Desk>, BTreeMap<String, String>) {
+    let desks = match present(value.field("desks")) {
+        None => expected.desks.clone(),
+        Some(list) => list
+            .list()
+            .iter()
+            .filter_map(|d| {
+                let id = d.field("id").map(text).filter(|id| !id.is_empty())?;
+                let old = expected.desks.iter().find(|o| o.id == id);
+                let field = |key: &str, old: Option<&Option<String>>| match present(d.field(key)) {
+                    Some(v) => Some(text(v)).filter(|v| !v.is_empty()),
+                    None => old.cloned().flatten(),
+                };
+                Some(Desk {
+                    title: match present(d.field("title")) {
+                        Some(v) => text(v),
+                        None => old.map(|o| o.title.clone()).unwrap_or_default(),
+                    },
+                    project: field("project", old.map(|o| &o.project)),
+                    device: field("device", old.map(|o| &o.device)),
+                    cwd: field("cwd", old.map(|o| &o.cwd)),
+                    branch: field("branch", old.map(|o| &o.branch)),
+                    created: d
+                        .field("created")
+                        .and_then(Value::as_f64)
+                        .map(|at| at as i64)
+                        .or(old.map(|o| o.created))
+                        .unwrap_or_else(now_seconds),
+                    archived: present(d.field("archived")).map_or(old.is_some_and(|o| o.archived), Value::truthy),
+                    id,
+                })
+            })
+            .collect(),
+    };
+    let desk_of = match present(value.field("desk_of")) {
+        None => expected.desk_of.clone(),
+        Some(Value::Map(entries)) => entries
+            .iter()
+            .filter_map(|(chat, desk)| Some((chat.to_string(), Some(text(desk)).filter(|d| !d.is_empty())?)))
+            .collect(),
+        Some(_) => BTreeMap::new(),
+    };
+    (desks, desk_of)
+}
+
+fn desk_value(d: &Desk) -> Value {
+    let maybe = |v: &Option<String>| v.as_deref().map_or(Value::Nil, Value::from);
+    Value::record([
+        ("id", Value::from(d.id.as_str())),
+        ("title", Value::from(d.title.as_str())),
+        ("project", maybe(&d.project)),
+        ("device", maybe(&d.device)),
+        ("cwd", maybe(&d.cwd)),
+        ("branch", maybe(&d.branch)),
+        ("created", Value::from(d.created as f64)),
+        ("archived", Value::Bool(d.archived)),
+    ])
+}
+
+fn desk_json(d: &Desk) -> Json {
+    let mut desk = json!({ "id": d.id, "title": d.title, "created": d.created, "archived": d.archived });
+    for (key, value) in [("project", &d.project), ("device", &d.device), ("cwd", &d.cwd), ("branch", &d.branch)] {
+        if let Some(value) = value {
+            desk[key] = Json::from(value.as_str());
+        }
+    }
+    desk
+}
+
+fn desk(change: Json) -> Json {
+    json!({ "action": "desk", "change": change })
+}
+
+fn desk_changes(from: &Places, to: &Places) -> Vec<Json> {
+    let mut out = Vec::new();
+    for d in &to.desks {
+        let Some(old) = from.desks.iter().find(|o| o.id == d.id) else {
+            out.push(desk(json!({ "action": "upsert", "desk": desk_json(d) })));
+            continue;
+        };
+        if (&old.project, &old.device, &old.cwd, &old.branch) != (&d.project, &d.device, &d.cwd, &d.branch) {
+            out.push(desk(json!({ "action": "upsert", "desk": desk_json(d) })));
+        }
+        if old.title != d.title {
+            out.push(desk(json!({ "action": "rename", "id": d.id, "title": d.title })));
+        }
+        if old.archived != d.archived {
+            out.push(desk(json!({ "action": "archive", "id": d.id, "archived": d.archived })));
+        }
+    }
+    for (chat, id) in &to.desk_of {
+        if from.desk_of.get(chat) != Some(id) {
+            out.push(desk(json!({ "action": "assign", "sessionId": chat, "deskId": id })));
+        }
+    }
+    for chat in from.desk_of.keys().filter(|chat| !to.desk_of.contains_key(*chat)) {
+        out.push(desk(json!({ "action": "assign", "sessionId": chat, "deskId": null })));
+    }
+    for gone in from.desks.iter().filter(|o| !to.desks.iter().any(|d| d.id == o.id)) {
+        out.push(desk(json!({ "action": "delete", "id": gone.id })));
+    }
+    out
 }
 
 /// Places a session among `list` as the engine does (proto's
@@ -2316,6 +2511,7 @@ mod tests {
                     collapsed: false,
                 })
                 .collect(),
+            ..Places::default()
         }
     }
 
@@ -2360,6 +2556,101 @@ mod tests {
         assert_eq!(out, vec![section(json!({ "action": "assign", "sessionId": "a", "sectionId": null }))]);
         let out = changes(&to, &places(&[], &[]));
         assert_eq!(out, vec![section(json!({ "action": "delete", "id": "s1" }))]);
+    }
+
+    fn desk(id: &str, title: &str) -> Desk {
+        Desk { id: id.into(), title: title.into(), cwd: Some(format!("/w/{id}")), created: 100, ..Desk::default() }
+    }
+
+    fn with_desks(desks: Vec<Desk>, desk_of: &[(&str, &str)]) -> Places {
+        Places {
+            desks,
+            desk_of: desk_of.iter().map(|(c, d)| (c.to_string(), d.to_string())).collect(),
+            ..Places::default()
+        }
+    }
+
+    #[test]
+    fn desks_are_made_renamed_archived_filled_and_deleted() {
+        let from = with_desks(vec![], &[]);
+        let to = with_desks(vec![desk("d1", "")], &[("a", "d1")]);
+        assert_eq!(
+            desk_changes(&from, &to),
+            vec![
+                super::desk(json!({ "action": "upsert", "desk": { "id": "d1", "title": "", "cwd": "/w/d1", "created": 100, "archived": false } })),
+                super::desk(json!({ "action": "assign", "sessionId": "a", "deskId": "d1" })),
+            ]
+        );
+        let mut renamed = desk("d1", "Login");
+        renamed.archived = true;
+        let next = with_desks(vec![renamed], &[("a", "d1")]);
+        assert_eq!(
+            desk_changes(&to, &next),
+            vec![
+                super::desk(json!({ "action": "rename", "id": "d1", "title": "Login" })),
+                super::desk(json!({ "action": "archive", "id": "d1", "archived": true })),
+            ]
+        );
+        let mut moved = desk("d1", "");
+        moved.branch = Some("fix".into());
+        assert_eq!(
+            desk_changes(&to, &with_desks(vec![moved], &[("a", "d1")])),
+            vec![super::desk(json!({ "action": "upsert", "desk": { "id": "d1", "title": "", "cwd": "/w/d1", "branch": "fix", "created": 100, "archived": false } }))]
+        );
+        assert_eq!(
+            desk_changes(&to, &with_desks(vec![], &[])),
+            vec![
+                super::desk(json!({ "action": "assign", "sessionId": "a", "deskId": null })),
+                super::desk(json!({ "action": "delete", "id": "d1" })),
+            ]
+        );
+        assert!(desk_changes(&to, &to).is_empty());
+        let mut pins = to.clone();
+        pins.pinned = vec!["d1".into()];
+        assert_eq!(changes(&to, &pins), vec![json!({ "action": "pin", "sessionId": "d1", "after": null, "before": null })]);
+    }
+
+    #[test]
+    fn a_desks_value_left_out_changes_nothing() {
+        let expected = with_desks(vec![desk("d1", "Login")], &[("a", "d1")]);
+        let read = |v: &str| desks_of_value(&Value::from_json(v).unwrap(), &expected);
+        assert_eq!(read("{}"), (expected.desks.clone(), expected.desk_of.clone()));
+        let (desks, desk_of) = read(r#"{"desk_of":{"b":"d1"}}"#);
+        assert_eq!(desks, expected.desks);
+        assert_eq!(desk_of, [("b".to_string(), "d1".to_string())].into());
+        let (desks, desk_of) = read(r#"{"desks":[{"id":"d1"},{"id":"d2","title":"New","created":5}],"desk_of":[]}"#);
+        assert_eq!(desks, vec![desk("d1", "Login"), Desk { id: "d2".into(), title: "New".into(), created: 5, ..Desk::default() }]);
+        assert!(desk_of.is_empty());
+        let (desks, _) = read(r#"{"desks":[]}"#);
+        assert!(desks.is_empty());
+    }
+
+    #[test]
+    fn desks_show_only_where_the_engine_keeps_them() {
+        let s = Rc::new(Sessions::default());
+        *s.here.borrow_mut() = Some("here".into());
+        s.heard(Slot::Places, json!({
+            "synced": true, "initialized": true, "pinnedSessionIds": ["d1"], "sections": [],
+            "desks": [{ "id": "d1", "title": "Login", "branch": "fix", "created": 100, "archived": false }],
+            "deskOf": { "a": "d1" },
+        }));
+        let places = || s.value().field("places").unwrap().clone();
+        assert_eq!(places().field("desks"), None);
+        assert_eq!(places().field("desk_of"), None);
+        s.want_desks(&Value::from_json(r#"{"desks":[]}"#).unwrap());
+        assert!(s.queue.borrow().is_empty());
+        *s.connectivity.borrow_mut() = json!({ "state": "connected" });
+        *s.devices.borrow_mut() = json!([{ "id": "here", "capabilities": [naive_proto::capabilities::SIDEBAR_DESKS_V1] }]);
+        let p = places();
+        let d = &p.field("desks").unwrap().list()[0];
+        assert_eq!(d.field("id").map(text).as_deref(), Some("d1"));
+        assert_eq!(d.field("branch").map(text).as_deref(), Some("fix"));
+        assert!(matches!(d.field("cwd"), None | Some(Value::Nil)));
+        assert_eq!(d.field("created").and_then(Value::as_f64), Some(100.));
+        assert_eq!(d.field("archived"), Some(&Value::Bool(false)));
+        assert_eq!(p.field("desk_of").unwrap().field("a").map(text).as_deref(), Some("d1"));
+        *s.connectivity.borrow_mut() = json!({ "state": "disabled" });
+        assert_eq!(places().field("desks"), None);
     }
 
     #[test]

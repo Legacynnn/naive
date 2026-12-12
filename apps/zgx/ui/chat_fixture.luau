@@ -494,6 +494,30 @@ stub.refs = function(path: string, device: string?)
 	note(`refs:{path}:{device or "here"}`)
 	return settled(REFS[path] or {})
 end
+-- The folder put on another branch (noted); `switch_fails` makes the next refused, as git refuses a dirty tree.
+local SWITCH_FAILS = ui.state("fixture_switch_fails", false)
+stub.switch_ref = function(path: string, ref: string, device: string?): any
+	note(`switch:{path}:{ref}:{device or "here"}`)
+	if SWITCH_FAILS:peek() then
+		SWITCH_FAILS:set(false)
+		return {
+			after = function(_self: any, _ok: any, err: (any) -> ())
+				err("error: Your local changes to the following files would be overwritten by checkout")
+			end,
+		}
+	end
+	for _, r in REFS[path] or {} do
+		r.current = r.name == ref
+	end
+	return settled(ref)
+end
+ui.command {
+	id = "switch_fails",
+	title = "The next branch switch is refused",
+	run = function()
+		SWITCH_FAILS:set(true)
+	end,
+}
 ui.command {
 	id = "undelivered",
 	title = "A send wasn't delivered",

@@ -113,7 +113,8 @@ export type Project = { id: string, name: string, device: string, path: string, 
 -- device to pick.
 export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
-export type Places = { pinned: { string }, sections: { Section } }
+export type Desk = { id: string, title: string, project: string?, device: string?, cwd: string?, branch: string?, created: number, archived: boolean }
+export type Places = { pinned: { string }, sections: { Section }, desks: { Desk }?, desk_of: { [string]: string }? }
 export type Now = {
 	state: string,
 	here: string?,
@@ -261,6 +262,10 @@ end
 
 function M.place(places: Places)
 	ui.invoke("sessions.places", places)
+end
+
+function M.set_desks(store: { desks: { Desk }, desk_of: { [string]: string } })
+	ui.invoke("sessions.desks", store)
 end
 
 -- Your own computers among the devices: not a Cloud session's machine (it

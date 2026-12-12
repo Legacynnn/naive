@@ -308,7 +308,12 @@ local function publish()
 		projects = model.projects,
 		chats = chats,
 		archived = archived,
-		places = { pinned = table.clone(model.places.pinned), sections = sections },
+		places = {
+			pinned = table.clone(model.places.pinned),
+			sections = sections,
+			desks = if (model :: any).desks then table.clone((model :: any).desks.desks) else nil,
+			desk_of = if (model :: any).desks then table.clone((model :: any).desks.desk_of) else nil,
+		},
 		places_ready = true,
 		connection = (model :: any).connection,
 		-- Side chats, by their session (`side_chats`).
@@ -369,6 +374,16 @@ stub.place = function(p: any)
 		end
 	end
 	model.places = p
+	publish()
+end
+stub.set_desks = function(store: any)
+	local ids = {}
+	for _, d in store.desks do
+		table.insert(ids, d.id)
+	end
+	note(`desks:{table.concat(ids, "+")}`)
+	local m: any = model
+	m.desks = { desks = store.desks, desk_of = store.desk_of }
 	publish()
 end
 stub.archive = function(id: string)
@@ -1176,6 +1191,15 @@ ui.command {
 			c.updated = NOW + messages
 			publish()
 		end
+	end,
+}
+ui.command {
+	id = "desks_synced",
+	title = "The engine keeps workspaces",
+	run = function()
+		local m: any = model
+		m.desks = { desks = {}, desk_of = {} }
+		publish()
 	end,
 }
 ui.command {

@@ -174,7 +174,7 @@ impl RegistryDoc {
     /// its anchors: the order key and the clock to write it with. Keyless rows
     /// are keyed first, in their current order, so every placement has real
     /// neighbours to sit between.
-    fn place_among(
+    pub(super) fn place_among(
         &mut self,
         kind: &str,
         mut members: Vec<(String, Option<String>)>,
@@ -375,7 +375,9 @@ impl RegistryDoc {
                 {
                     return Err(DocError::Schema("Section no longer exists".into()));
                 }
-                if self.overlay_row(KIND_CHATS, session_id).is_none() {
+                if self.overlay_row(KIND_CHATS, session_id).is_none()
+                    && !self.live_sidebar_desk(session_id)
+                {
                     return Err(DocError::Schema("Session no longer exists".into()));
                 }
                 // Keep legacy clients from displaying section members as pins.
@@ -411,7 +413,8 @@ impl RegistryDoc {
                     for id in &section.session_ids {
                         if self.overlay_row(LOCATIONS, id).is_none()
                             && !self.ordered_sidebar_pins().iter().any(|(pin, _)| pin == id)
-                            && self.overlay_row(KIND_CHATS, id).is_some()
+                            && (self.overlay_row(KIND_CHATS, id).is_some()
+                                || self.live_sidebar_desk(id))
                         {
                             // Appending one by one keeps the imported order.
                             self.write_sidebar_placement(id, &section.id, &None, &None)?;

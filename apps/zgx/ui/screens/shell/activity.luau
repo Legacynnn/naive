@@ -28,6 +28,8 @@ local sessions = require("@account/sessions")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local route = require("@app/screens/shell/route")
+local worktree = require("@app/screens/shell/worktree")
+local splits = require("@app/screens/shell/split")
 
 local M = {}
 
@@ -213,19 +215,41 @@ local function sweep()
 		pinned[id] = true
 	end
 	local open = route.chat:peek().session
+	local tabs = splits.open_chats()
 	local cutoff = t - days * 86400
-	for _, c in now_state.chats do
+	local function idle(c: sessions.Chat): boolean
 		local st = c.status
 		local idle_since = math.max(c.updated or 0, came_back[c.id] or 0)
-		if
-			not pinned[c.id]
+		return not pinned[c.id]
 			and c.id ~= open
+			and not tabs[c.id]
 			and not c.sleep_until
 			and not c.woke
 			and not (st and (UNDER_WAY[st] or NEEDS_YOU[st]))
 			and idle_since > 0
 			and idle_since < cutoff
-		then
+	end
+	if worktree.on:peek() then
+		for _, w in worktree.all:peek() do
+			local all_idle = not pinned[w.id]
+			for _, c in w.chats do
+				if not all_idle then
+					break
+				end
+				all_idle = not (c :: any).terminal_agent and idle(c)
+			end
+			if all_idle then
+				worktree.freeze(w)
+				worktree.set_archived(w, true)
+				for _, c in w.chats do
+					sessions.archive(c.id)
+				end
+			end
+		end
+		return
+	end
+	for _, c in now_state.chats do
+		if idle(c) then
 			sessions.archive(c.id)
 		end
 	end

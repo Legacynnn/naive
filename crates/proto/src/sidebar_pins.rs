@@ -87,12 +87,15 @@ pub enum SidebarPinChange {
     Section {
         change: SidebarSectionChange,
     },
+    Desk {
+        change: SidebarDeskChange,
+    },
 }
 
 impl SidebarPinChange {
     pub fn session_id(&self) -> &str {
         match self {
-            Self::Section { .. } => "",
+            Self::Section { .. } | Self::Desk { .. } => "",
             Self::Pin { session_id, .. }
             | Self::Move { session_id, .. }
             | Self::Unpin { session_id } => session_id,
@@ -108,13 +111,16 @@ impl SidebarPinChange {
             }
             return;
         }
+        if let Self::Desk { .. } = self {
+            return;
+        }
         let id = self.session_id();
         if matches!(self, Self::Move { .. }) && !ids.iter().any(|v| v == id) {
             return;
         }
         ids.retain(|v| v != id);
         let (after, before) = match self {
-            Self::Unpin { .. } | Self::Section { .. } => return,
+            Self::Unpin { .. } | Self::Section { .. } | Self::Desk { .. } => return,
             Self::Pin { after, before, .. } | Self::Move { after, before, .. } => (after, before),
         };
         let index = before
@@ -167,6 +173,43 @@ pub enum SidebarSectionChange {
     /// Reorder a section among the others, anchored like a placed member.
     /// Engines without [`crate::capabilities::SIDEBAR_SECTION_ORDER_V1`]
     /// reject it.
+    Move {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum SidebarDeskChange {
+    Upsert {
+        desk: crate::SidebarDesk,
+    },
+    Rename {
+        id: String,
+        title: String,
+    },
+    Archive {
+        id: String,
+        archived: bool,
+    },
+    Delete {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Assign {
+        session_id: String,
+        desk_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Import {
+        desks: Vec<crate::SidebarDesk>,
+        #[serde(default)]
+        desk_of: std::collections::BTreeMap<String, String>,
+    },
     Move {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -362,6 +405,69 @@ mod tests {
             json,
             serde_json::json!({"action": "move", "id": "a", "before": "c"})
         );
+    }
+    #[test]
+    fn desk_changes_share_the_pin_wire_and_old_preferences_parse() {
+        let desk = crate::SidebarDesk {
+            id: "d-1".into(),
+            title: "Fix login".into(),
+            project: Some("space-1".into()),
+            device: Some("mac".into()),
+            cwd: Some("/w/fix".into()),
+            branch: Some("fix".into()),
+            created: 1_700_000_000,
+            archived: false,
+        };
+        let wire = |change: SidebarDeskChange| {
+            serde_json::to_value(SidebarPinChange::Desk { change }).unwrap()
+        };
+        assert_eq!(
+            wire(SidebarDeskChange::Upsert { desk: desk.clone() }),
+            serde_json::json!({"action": "desk", "change": {"action": "upsert", "desk": {
+                "id": "d-1", "title": "Fix login", "project": "space-1", "device": "mac",
+                "cwd": "/w/fix", "branch": "fix", "created": 1_700_000_000, "archived": false,
+            }}})
+        );
+        assert_eq!(
+            wire(SidebarDeskChange::Assign {
+                session_id: "c".into(),
+                desk_id: None,
+            }),
+            serde_json::json!({"action": "desk", "change": {"action": "assign", "sessionId": "c", "deskId": null}})
+        );
+        assert_eq!(
+            wire(SidebarDeskChange::Import {
+                desks: vec![],
+                desk_of: [("c".to_string(), "d-1".to_string())].into(),
+            }),
+            serde_json::json!({"action": "desk", "change": {"action": "import", "desks": [], "deskOf": {"c": "d-1"}}})
+        );
+        let parsed: SidebarPinChange = serde_json::from_value(serde_json::json!({
+            "action": "desk", "change": {"action": "archive", "id": "d-1", "archived": true}
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed,
+            SidebarPinChange::Desk {
+                change: SidebarDeskChange::Archive {
+                    id: "d-1".into(),
+                    archived: true
+                }
+            }
+        );
+        let old: crate::SidebarPreferencesState = serde_json::from_value(serde_json::json!({
+            "synced": true, "initialized": true, "pinnedSessionIds": ["a"], "sections": []
+        }))
+        .unwrap();
+        assert!(old.desks.is_empty() && old.desk_of.is_empty());
+        let prefs = crate::SidebarPreferences {
+            desks: vec![desk],
+            desk_of: [("c".to_string(), "d-1".to_string())].into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(json["deskOf"], serde_json::json!({"c": "d-1"}));
+        assert_eq!(json["desks"][0]["created"], 1_700_000_000);
     }
     #[test]
     fn pending_move_does_not_revive_unpinned_item() {

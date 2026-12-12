@@ -435,17 +435,16 @@ impl WorkspaceHost {
         let (sessions_tx, _) = watch::channel(state.sessions);
         let (spaces_tx, _) = watch::channel(state.spaces);
         let preferences = doc.sidebar_preferences();
+        let initialized = preferences.is_some();
+        let preferences = preferences.unwrap_or_default();
         let (sidebar_preferences_tx, _) = watch::channel(SidebarPreferencesState {
             revision: 0,
             synced: false,
-            initialized: preferences.is_some(),
-            sections: preferences
-                .as_ref()
-                .map(|p| p.sections.clone())
-                .unwrap_or_default(),
-            pinned_session_ids: preferences
-                .map(|preferences| preferences.pinned_session_ids)
-                .unwrap_or_default(),
+            initialized,
+            sections: preferences.sections,
+            pinned_session_ids: preferences.pinned_session_ids,
+            desks: preferences.desks,
+            desk_of: preferences.desk_of,
         });
         let (changed_tx, changed_rx) = watch::channel(0u64);
         let edge_less = config.edge.is_none();
@@ -857,6 +856,8 @@ impl WorkspaceHost {
             change,
             naive_proto::SidebarPinChange::Section {
                 change: naive_proto::SidebarSectionChange::Import { .. }
+            } | naive_proto::SidebarPinChange::Desk {
+                change: naive_proto::SidebarDeskChange::Import { .. }
             }
         ) {
             // The UI removes its legacy copy only after this acknowledgement:
@@ -1742,21 +1743,17 @@ impl WorkspaceHostInner {
     fn publish_sidebar_preferences(&self, doc: &RegistryDoc, synced: bool) {
         let preferences = doc.sidebar_preferences();
         let initialized = preferences.is_some();
-        let sections = preferences
-            .as_ref()
-            .map(|p| p.sections.clone())
-            .unwrap_or_default();
-        let pins = preferences
-            .map(|p| p.pinned_session_ids)
-            .unwrap_or_default();
+        let preferences = preferences.unwrap_or_default();
         self.sidebar_preferences_tx.send_if_modified(|current| {
             // Readiness is sticky for this host. A caller that sampled stats
             // before another publisher acquired the lock must not regress it.
             let synced = synced || current.synced;
             if current.synced == synced
                 && current.initialized == initialized
-                && current.pinned_session_ids == pins
-                && current.sections == sections
+                && current.pinned_session_ids == preferences.pinned_session_ids
+                && current.sections == preferences.sections
+                && current.desks == preferences.desks
+                && current.desk_of == preferences.desk_of
             {
                 return false;
             }
@@ -1764,8 +1761,10 @@ impl WorkspaceHostInner {
                 revision: current.revision + 1,
                 synced,
                 initialized,
-                pinned_session_ids: pins,
-                sections,
+                pinned_session_ids: preferences.pinned_session_ids,
+                sections: preferences.sections,
+                desks: preferences.desks,
+                desk_of: preferences.desk_of,
             };
             true
         });
@@ -2835,6 +2834,38 @@ mod tests {
         assert!(collapsed.revision > sections.revision);
         assert!(collapsed.sections[0].collapsed);
         assert_eq!(*preferences.borrow(), collapsed);
+        host.change_sidebar_pin(&naive_proto::SidebarPinChange::Desk {
+            change: naive_proto::SidebarDeskChange::Upsert {
+                desk: naive_proto::SidebarDesk {
+                    id: "d-1".into(),
+                    title: "Login".into(),
+                    created: 1_700_000_000,
+                    ..Default::default()
+                },
+            },
+        })
+        .unwrap();
+        host.change_sidebar_pin(&naive_proto::SidebarPinChange::Desk {
+            change: naive_proto::SidebarDeskChange::Assign {
+                session_id: "cached".into(),
+                desk_id: Some("d-1".into()),
+            },
+        })
+        .unwrap();
+        host.change_sidebar_pin(&naive_proto::SidebarPinChange::Pin {
+            session_id: "d-1".into(),
+            after: None,
+            before: None,
+        })
+        .unwrap();
+        let desks = host.sidebar_preferences_snapshot();
+        assert!(desks.revision > collapsed.revision);
+        assert_eq!(desks.desks[0].title, "Login");
+        assert_eq!(desks.desk_of["cached"], "d-1");
+        assert_eq!(desks.pinned_session_ids, ["cached", "d-1"]);
+        assert_eq!(*preferences.borrow(), desks);
+        let wire = serde_json::to_value(&desks).unwrap();
+        assert_eq!(wire["deskOf"], serde_json::json!({"cached": "d-1"}));
     }
 
     /// A pre-fix `registry1` snapshot: one never-acked batch per session-row

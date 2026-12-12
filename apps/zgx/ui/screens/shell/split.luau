@@ -696,6 +696,17 @@ function M.close_tabs(keys: { string })
 	trees:set(list)
 end
 
+-- Every chat open in a tab or a pane, in any workspace.
+function M.open_chats(): { [string]: boolean }
+	local out: { [string]: boolean } = {}
+	for _, t in trees:peek() do
+		for _, id in leaves(t) do
+			out[id] = true
+		end
+	end
+	return out
+end
+
 function M.close_alone(ids: { string })
 	local list: { Node } = {}
 	local changed = false
@@ -1200,7 +1211,7 @@ function M.dragged(payload: any): string?
 		return payload.split_pane
 	end
 	if type(payload.session) == "string" then
-		return payload.session
+		return worktree.chat_for(payload.session)
 	end
 	return nil
 end

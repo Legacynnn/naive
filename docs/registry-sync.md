@@ -189,3 +189,24 @@ registry snapshot and outbox before acknowledging migration; only then does the
 UI remove its legacy copy. A failed migration retains that copy and can retry on
 a new engine attachment/restart. Local workspaces continue using local settings.
 The deployed generic registry protocol already accepts these row kinds.
+
+## Sidebar desks
+
+A sidebar workspace ("desk") is a `sidebarDesks/<id>` row: `title`, `project`,
+`device`, `cwd`, `branch`, `createdAt` (Unix seconds), `archived`, `deleted` and,
+once moved, `orderKey`. Which desk a chat is in is its own `sidebarDeskOf/<chatId>`
+row (`desk`, empty for none), so two devices adding chats to one desk both hold,
+and two moving one chat converge by clock. A rename on one device and an archive on
+another update separate fields and both survive. Deleting marks the desk deleted;
+its id is never revived, a later upsert or import of it does nothing, and its
+`sidebarDeskOf` rows stop counting. An upsert of a live desk only takes its new
+checkout (`project`, `device`, `cwd`, `branch`). Desks follow their keys, then
+creation; import skips existing desks and chats that already have a row.
+
+Desk intents are `SidebarPinChange::Desk` (upsert, rename, archive, delete,
+assign, import, move), so they share the pin queue, and the preferences watch
+carries `desks` and `deskOf`. Pins and sections may place a desk id as they place
+a chat id; the authoritative cleanup keeps live desk ids pinned and clears the
+`sidebarDeskOf` rows of chats that are gone. Engines advertise
+`sidebar-desks-v1`; without it, and in local workspaces, the desktop keeps its
+per-profile workspace settings.
