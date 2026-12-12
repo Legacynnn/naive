@@ -138,6 +138,12 @@ return function(props: Props): Node
 				),
 			}
 		),
+		ui.show(function(): boolean
+			return route.current:get().name == "session"
+		end, (function(): Node
+			local ok, run = pcall(require, "@app/screens/shell/run_script")
+			return if ok then (run :: any).Button { size = size } else ui.div {}
+		end)()),
 		ui.show(
 			function(): boolean
 				-- (A plugin's page has a panel of its own too.)
