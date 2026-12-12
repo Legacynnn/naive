@@ -241,6 +241,31 @@ M.Button = ui.component(function(props: { size: number }): Node
 			ui.on_cleanup(Previews.use(s))
 		end
 	end)
+	-- An agent may have saved a script (save_run_script) during its turn.
+	local turn = ui.computed(function(): string
+		local s = sid:get()
+		if not s then
+			return ""
+		end
+		for _, c in sessions.now:get().chats do
+			if c.id == s then
+				return `{s}\0{if c.status == "working" then "working" else "idle"}`
+			end
+		end
+		return s
+	end)
+	local last_turn = ""
+	ui.effect(function()
+		local t = turn:get()
+		local was = last_turn
+		last_turn = t
+		if string.find(was, "\0working", 1, true) and not string.find(t, "\0working", 1, true) then
+			local c = ctx:peek()
+			if c then
+				load(c)
+			end
+		end
+	end)
 	local ports = Previews.hold(function(): string?
 		return sid:get()
 	end)
@@ -597,7 +622,12 @@ M.Button = ui.component(function(props: { size: number }): Node
 			h = size,
 			tone = "bar",
 			on_press = function(e: any)
-				return MenuAt.show(e, menu_entries())
+				local shown = MenuAt.show(e, menu_entries())
+				local c = ctx:peek()
+				if c then
+					load(c)
+				end
+				return shown
 			end,
 			ds.Icon { name = "alt-arrow-down", size = 12 },
 		},

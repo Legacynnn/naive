@@ -2526,6 +2526,12 @@
         "updates_hint": "Installed or no longer needed. One waiting to install is kept."
       }
     },
+    "updates": {
+      "title": "Updates",
+      "terms": "update upgrade newest release download install agents cli version",
+      "description": "Naive and the agents on each of your devices, with what's newer.",
+      "none": "Everything's up to date."
+    },
     "terminal_agents": {
       "title": "Terminal agents",
       "terms": "cli terminal claude code codex pi amp cline devin deepseek cursor gemini opencode agent",

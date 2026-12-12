@@ -35,6 +35,7 @@ local voice = require("@app/screens/settings/voice")
 local appshots = require("@app/screens/settings/appshots")
 local members = require("@app/screens/settings/members")
 local about = require("@app/screens/settings/about")
+local updates_page = require("@app/screens/settings/updates")
 local cloud_page = require("@app/screens/settings/cloud")
 local billing_page = require("@app/screens/settings/billing")
 local cloud = require("@account/cloud")
@@ -86,6 +87,13 @@ add(storage_page, "archive-minimalistic", "Devices")
 add(members, "users-group-rounded", "Organization")
 -- Last, under Naive's own heading (the shipping app's About and its
 -- updates, in its app menu): after everything, Archived too.
+settings.add {
+	id = updates_page.ID,
+	title = updates_page.TITLE,
+	icon = "download",
+	group = "Naive",
+	view = updates_page.view,
+}
 settings.add {
 	id = about.ID,
 	title = about.TITLE,

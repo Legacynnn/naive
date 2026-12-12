@@ -944,5 +944,61 @@ M.Button = ui.component(function(): Node
 end)
 
 M.shown = shown
+M.count = function(): number
+	return #rows:get()
+end
+
+M.List = ui.component(function(): Node
+	local reviewing = ui.use_state(false)
+	local function close() end
+	return ui.column {
+		id = "updates-list",
+		w_full = true,
+		gap = "$space.2",
+		ui.show(can_update_all, ui.row {
+			w_full = true,
+			justify = "end",
+			ds.Button {
+				id = "updates-list-all",
+				ui.t("shell.updates.update_all"),
+				size = "sm",
+				on_click = function()
+					reviewing:set(true)
+				end,
+			},
+		}),
+		ui.presence(signature, function(_: string): Node
+			local groups = by_device(rows:peek())
+			if #groups == 0 then
+				return ds.Settings.Group {
+					ds.Settings.Row { label = ui.t("settings.updates.none") },
+				}
+			end
+			local parts: { any } = { w_full = true, gap = "$space.3" }
+			for _, g in groups do
+				local items: { any } = {}
+				for i, r in g.rows do
+					if i > 1 then
+						table.insert(items, ds.Settings.Rule())
+					end
+					table.insert(items, row(r, close))
+				end
+				local group = ds.Settings.Group(items)
+				if #groups > 1 then
+					table.insert(parts, ui.column {
+						w_full = true,
+						gap = "$space.1",
+						ds.FadeText { g.name, literal = true, w_full = true, px = "$space.1", text_size = "$font.size.xs", color = "$text.tertiary" },
+						group,
+					})
+				else
+					table.insert(parts, group)
+				end
+			end
+			return ui.column(parts)
+		end, { w_full = true }),
+		review(reviewing),
+	}
+end)
 
 return M

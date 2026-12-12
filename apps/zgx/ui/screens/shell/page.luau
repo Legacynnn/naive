@@ -23,7 +23,6 @@ local sessions = require("@account/sessions")
 local appearance = require("@app/screens/shell/appearance")
 local art = require("@app/screens/shell/art")
 local boundary = require("@app/screens/shell/boundary")
-local updates = require("@app/screens/shell/updates")
 local splits = require("@app/screens/shell/split")
 local session_tabs = require("@app/screens/shell/session_tabs")
 local terminal_agents = require("@app/screens/shell/terminal_agents")
@@ -56,6 +55,10 @@ local WINDOW_EDGE = 5
 local SIDEBAR_GAP = 5
 -- The panel's Expand on the top bar (the bar's controls' size).
 local EXPAND = 24
+local titlebar_actions_w = ui.state("shell_titlebar_actions_w", 0)
+local function actions_w(): number
+	return math.max(titlebar_actions_w:get(), 24)
+end
 -- What the title line's right end keeps for the bar's controls there. (The
 -- line itself is the bar's: `ds.TitleBar.middle`.)
 local TITLE_RIGHT = 64
@@ -2044,27 +2047,10 @@ return function(props: Props): Node
 			end,
 			-- (Clear of the panel toggle, and of Expand while the panel's open.)
 			right = function(): number
-				local toggle = 34 + 8 - 10 + ds.TitleBar.actions_right()
-				local right = if shown:get() then toggle + EXPAND + 8 else toggle
-				-- (And of what there is to update.)
-				local button = updates.width()
-				return if button > 0 then right + button + 8 else right
+				local toggle = actions_w() + 8 + ds.TitleBar.actions_right()
+				return if shown:get() then toggle + EXPAND + 8 else toggle
 			end,
 		},
-		-- What there is to update, beside the panel toggle (and Expand, with the
-		-- panel open): nothing with nothing to say.
-		ui.show(updates.shown, ui.div {
-			absolute = true,
-			right = function(): number
-				local toggle = 24 + 8 + ds.TitleBar.actions_right()
-				return ui.raw(if shown:get() then toggle + EXPAND + 8 else toggle, "off the panel toggle")
-			end,
-			top = function(): number
-				return ds.TitleBar.middle() - 14
-			end,
-			pointer_events = "auto",
-			updates.Button {},
-		}),
 		-- Expand: the panel over the session's chat, and back, on the top bar beside
 		-- the panel toggle, as far off it as Back is off the sidebar's toggle.
 		ui.show(function(): boolean
@@ -2072,7 +2058,7 @@ return function(props: Props): Node
 		end, ui.div {
 			absolute = true,
 			right = function(): number
-				return ui.raw(24 + 8 + ds.TitleBar.actions_right(), "off the panel toggle")
+				return ui.raw(actions_w() + 8 + ds.TitleBar.actions_right(), "off the title bar's controls")
 			end,
 			top = function(): number
 				return ds.TitleBar.middle() - EXPAND / 2

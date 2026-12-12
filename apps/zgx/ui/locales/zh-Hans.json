@@ -2526,6 +2526,12 @@
         "updates_hint": "已安装或不再需要的。等待安装的会保留。"
       }
     },
+    "updates": {
+      "title": "更新",
+      "terms": "update upgrade newest release download install agents cli version 更新 升级 版本",
+      "description": "你每台设备上的 Naive 和智能体，以及可用的新版本。",
+      "none": "一切都是最新的。"
+    },
     "terminal_agents": {
       "title": "终端智能体",
       "terms": "cli terminal claude code codex pi amp cline devin deepseek cursor gemini opencode agent 终端 智能体",

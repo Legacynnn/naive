@@ -26,6 +26,7 @@ mod browser;
 mod terminals;
 mod commands;
 mod plugins;
+mod run_scripts;
 mod themes;
 pub use plugins::ListedTool;
 pub(crate) use plugins::is_plugin_tool_name;
@@ -322,6 +323,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(commands::catalog());
     tools.extend(browser::catalog());
     tools.extend(terminals::catalog());
+    tools.extend(run_scripts::catalog());
     tools
 }
 
@@ -921,6 +923,9 @@ impl Tools {
             }
             tool if terminals::NAMES.contains(&tool) => {
                 return self.terminals(tool, args).await;
+            }
+            tool if run_scripts::NAMES.contains(&tool) => {
+                return self.run_scripts(tool, args).await;
             }
             tool if browser::NAMES.contains(&tool) => {
                 return self.browser(tool, args).await;
