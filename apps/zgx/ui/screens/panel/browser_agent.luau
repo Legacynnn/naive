@@ -217,10 +217,18 @@ local function blocked(site: string): string
 	return `The person blocked agents on {site} in Naive, so this chat can't use it. Don't try to reach it another way; if it's needed, ask them to allow it in Settings → Browser`
 end
 
--- Runs `go` once the person lets this chat's agent use the site `url` is on; a page with no site needs no say.
+local function on_this_mac(site: string): boolean
+	return site == "localhost"
+		or string.sub(site, -10) == ".localhost"
+		or string.match(site, "^127%.%d+%.%d+%.%d+$") ~= nil
+		or site == "0.0.0.0"
+		or site == "[::1]"
+end
+
+-- Runs `go` once the person lets this chat's agent use the site `url` is on; a page with no site, or a dev server on this Mac, needs no say.
 local function gate(ctx: Ctx, url: any, go: () -> (), done: Done)
 	local site = data.agents.site_of(url)
-	if not site then
+	if not site or on_this_mac(site) then
 		go()
 		return
 	end

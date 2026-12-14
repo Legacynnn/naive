@@ -48,7 +48,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: NAVIGATE,
-            description: "Go to `url` in a browser tab (a new one if this chat has none), or \"back\", \"forward\", \"reload\". Waits for the load, then answers the page's url and title.",
+            description: "Go to `url` in a browser tab of Naive's panel (a new one if this chat has none), or \"back\", \"forward\", \"reload\". Waits for the load, then answers the page's url and title. This is the browser to use for any web page, your own dev server (localhost) included: the person watches you there. Never open the system's browser (`open <url>`), Playwright, Puppeteer or another browser tool instead. To test something, navigate, then act with browser_snapshot, browser_click and browser_type, and check with browser_screenshot and browser_console.",
             input_schema: schema(
                 json!({
                     "url": { "type": "string", "description": "An http(s) address, or back / forward / reload." },

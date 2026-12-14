@@ -104,8 +104,22 @@ The person works with you in Naive's window, which shows this chat beside a pane
 they ask you to run something they will want to watch or keep running (a dev server, a watcher, \
 a build, tests, a script, anything interactive), run it in a Naive terminal with the Naive tool \
 terminal_open rather than your own shell, and follow it with terminal_read and terminal_write. \
-Keep your own shell for quick checks only you read. Naive tools may be deferred: load them with \
+Keep your own shell for quick checks only you read. To look at or test a web page (your own dev \
+server on localhost too), use Naive's browser tools in the panel, where the person watches you: \
+browser_navigate to the address, then browser_snapshot, browser_click, browser_type, \
+browser_screenshot and browser_console. Never open the system's browser (`open <url>`) or use \
+Playwright, Puppeteer or another browser tool for it. Naive tools may be deferred: load them with \
 tool search first.";
+
+/// Browsers other than Naive's panel, kept from a chat Naive runs so the
+/// person sees the agent's browsing (whole MCP servers by name).
+const OTHER_BROWSERS: [&str; 5] = [
+    "mcp__claude-in-chrome",
+    "mcp__Claude_Browser",
+    "mcp__playwright",
+    "mcp__puppeteer",
+    "mcp__chrome-devtools",
+];
 
 fn system_note(server: &McpServer) -> Option<String> {
     let in_chat = server.env.get(McpServer::CHAT_ID_ENV).is_some_and(|id| !id.is_empty());
@@ -730,8 +744,10 @@ impl ClaudeHarness {
             // neither reaches the model before it decides to end a turn:
             // live-probed on 2.1.319, Sonnet never called it with those
             // alone, and Sonnet and Opus both did with this note.
+            let mut disallowed: Vec<&str> = Vec::new();
             if let Some(note) = request.mcp.as_ref().filter(|_| !config.naive_left_out).and_then(system_note) {
                 cmd.args(["--append-system-prompt", &note]);
+                disallowed.extend(OTHER_BROWSERS);
             }
             // Delegation goes through that server's side chats only. A bare
             // tool name "removes the matching tools from Claude's context"
@@ -746,7 +762,10 @@ impl ClaudeHarness {
                 .as_ref()
                 .is_some_and(|mcp| mcp.side_chats_only())
             {
-                cmd.arg("--disallowedTools=Agent,Task,Workflow");
+                disallowed.extend(["Agent", "Task", "Workflow"]);
+            }
+            if !disallowed.is_empty() {
+                cmd.arg(format!("--disallowedTools={}", disallowed.join(",")));
             }
         }
         if !request.cwd.is_empty() {
@@ -2749,6 +2768,49 @@ mod tests {
             .find(|(key, _)| *key == "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT")
             .and_then(|(_, value)| value.map(|v| v.to_os_string()));
         assert_eq!(value.as_deref(), Some(std::ffi::OsStr::new("1")));
+    }
+
+    #[test]
+    fn a_chats_run_browses_only_in_naives_panel() {
+        let disallowed = |env: &[(&str, &str)]| {
+            let request = RunRequest {
+                mcp: Some(McpServer {
+                    name: "naive".into(),
+                    command: "naive-engine".into(),
+                    args: vec!["mcp".into()],
+                    env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+                    http: None,
+                }),
+                prompt: "hi".into(),
+                harness: None,
+                model: None,
+                reasoning: None,
+                model_options: serde_json::Map::new(),
+                cwd: String::new(),
+                sandbox: naive_proto::SandboxLevel::WorkspaceWrite,
+                auto_approve: false,
+                access: Default::default(),
+                plan: false,
+                code_mode: false,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: None,
+                env: Default::default(),
+                extra_mcp: Vec::new(),
+            };
+            let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &request, false);
+            cmd.as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .find_map(|a| a.strip_prefix("--disallowedTools=").map(str::to_owned))
+        };
+        let in_chat = disallowed(&[(McpServer::CHAT_ID_ENV, "c1")]).unwrap();
+        assert!(in_chat.starts_with("mcp__claude-in-chrome,"), "{in_chat}");
+        assert!(in_chat.contains("mcp__playwright"), "{in_chat}");
+        assert!(!in_chat.contains("Agent"), "{in_chat}");
+        let side = disallowed(&[(McpServer::CHAT_ID_ENV, "c1"), (McpServer::SIDE_CHATS_ONLY_ENV, "1")]).unwrap();
+        assert!(side.contains("mcp__puppeteer") && side.ends_with("Agent,Task,Workflow"), "{side}");
+        assert_eq!(disallowed(&[]), None);
     }
 
     #[test]
